@@ -87,6 +87,8 @@ Add a ruleset or branch rule for `main`:
 - require a pull request before merging;
 - require the status check `check`. Do not require `owners`, so that you can overrule it;
 - block force pushes and deletion.
+- allow squash merging only (Settings, General, Pull Requests). Then every commit on `main` is one you
+  looked at, and no commit inside a pull request can hold another `keys/catalog.pub`.
 
 If GitHub does not offer `check`, open a pull request first so that it runs once.
 
@@ -133,6 +135,9 @@ For the first catalog, read all apps.
 Do not merge anything while a run waits for you. The sign job stops unless `main` is still at the
 run's commit. After a merge that does not start Publish by itself, such as a change to docs, start a
 new run by hand.
+
+After you approve, keep the number and the SHA-256 of `catalog.json` from the summary somewhere outside
+GitHub. GitHub deletes old runs, and you need the hash if you ever replace the key.
 
 GitHub waits 30 days for an approval.
 
@@ -257,7 +262,7 @@ key is replaced.
 4. Actions, Publish, Run workflow, without **first**, and with the old public key as
    **previous_pubkey**. Turn the workflow on again first if you disabled it.
 5. The summary says "**the signing key was replaced**" and gives the SHA-256 of the last
-   `catalog.json`. Compare it with the one in the summary of the last run that you approved. Approve only
+   `catalog.json`. Compare it with the one you kept from the last run that you approved. Approve only
    if they are the same. Later runs need nothing special.
 
 The run takes over the versions of the newest release. If you did not approve that release, do not
