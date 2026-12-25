@@ -2,12 +2,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use em_appkit::cfg::{AppId, MEMORY_MAX_KIB, MEMORY_MIN_KIB, NAME_MAX, VERSION_MAX};
+use em_appkit::cfg::{AppId, MEMORY_MAX_KIB, MEMORY_MIN_KIB, NAME_MAX};
 use em_manifest::from_hex_lower;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::app::permissions_in_order;
+use crate::app::{is_reserved, permissions_in_order};
 use crate::page::{REASON_MAX, SHOTS_MAX, check_shown};
 use crate::picture::PICTURE_MAX;
 use crate::report::Finding;
@@ -21,6 +21,8 @@ pub const CATALOG: &str = "catalog.json";
 pub const SIGNATURE: &str = "catalog.json.sig";
 /// The largest catalog, bytes.
 pub const CATALOG_MAX: usize = 1024 * 1024;
+/// Above this there is a notice: the catalog comes close to its limit, bytes.
+pub const CATALOG_NOTICE: usize = 768 * 1024;
 /// The highest number of a catalog.
 pub const NUMBER_MAX: u32 = 999_999;
 const FORMAT: u32 = 1;
@@ -318,7 +320,7 @@ impl Catalog {
             &app.handhelds,
         );
         let mut found = shown.err().unwrap_or_default();
-        if AppId::new(app.id.as_bytes()).is_none() {
+        if AppId::new(app.id.as_bytes()).is_none() || is_reserved(&app.id) {
             found.push("no such id can exist".into());
         }
         if app.name.len() > NAME_MAX || text::check(&app.name, NAME_MAX, false).is_err() {
@@ -349,7 +351,6 @@ impl Catalog {
         for r in &app.versions {
             let memory = MEMORY_MIN_KIB..=MEMORY_MAX_KIB;
             let good = Version::parse(&r.version).is_some()
-                && r.version.len() <= VERSION_MAX
                 && r.api > 0
                 && permissions_in_order(&r.permissions)
                 && memory.contains(&r.memory_kib)
@@ -381,6 +382,18 @@ impl Catalog {
         let all = &self.app(id)?.versions;
         all.iter()
             .find(|r| Version::parse(&r.version) == Some(version))
+    }
+
+    /// The version that has this hash, and its app.
+    pub fn with_hash(&self, code_hash: &str) -> Option<(&Listed, &Release)> {
+        let all = self.apps.iter();
+        all.flat_map(|a| a.versions.iter().map(move |r| (a, r)))
+            .find(|(_, r)| r.code_hash == code_hash)
+    }
+
+    /// Whether this id is retired.
+    pub fn is_retired(&self, id: &str) -> bool {
+        self.retired.iter().any(|r| r.id == id)
     }
 
     /// The files of this catalog's own release, by name.

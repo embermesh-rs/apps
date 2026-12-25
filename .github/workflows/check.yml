@@ -44,6 +44,30 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/previous-catalog.sh "$RUNNER_TEMP/previous" any >> "$GITHUB_OUTPUT"
+      - name: Shellcheck on the scripts
+        run: shellcheck .github/scripts/*.sh
+      - name: Actionlint on the workflows
+        env:
+          VERSION: 1.7.12
+          SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 --output actionlint.tar.gz \
+            "https://github.com/rhysd/actionlint/releases/download/v$VERSION/actionlint_${VERSION}_linux_amd64.tar.gz"
+          sha256sum --check --strict <<< "$SHA256  actionlint.tar.gz"
+          tar -xzf actionlint.tar.gz actionlint
+          cd "$GITHUB_WORKSPACE"
+          "$RUNNER_TEMP/actionlint"
+      - name: Tests of the scripts
+        run: python3 -I .github/scripts/tests/test_scripts.py
+      # A pull request that replaces the key: the last catalog is still signed with the base's key.
+      - name: The key of the previous catalog, if this replaces it
+        id: key
+        run: |
+          old="$(git show HEAD^1:keys/catalog.pub 2> /dev/null || true)"
+          if [[ "$old" =~ ^[0-9a-f]{64}$ ]] && [ "$old" != "$(cat keys/catalog.pub 2> /dev/null || true)" ]; then
+            echo "previous=$old" >> "$GITHUB_OUTPUT"
+          fi
       # Only downloads, not build output.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -69,12 +93,14 @@ jobs:
       - name: Check the apps
         env:
           PREVIOUS: ${{ steps.previous.outputs.previous }}
-        run: tool/target/release/ember-app check --previous "$PREVIOUS" --summary "$GITHUB_STEP_SUMMARY"
+          PREVIOUS_PUBKEY: ${{ steps.key.outputs.previous }}
+        run: tool/target/release/ember-app check --previous "$PREVIOUS" ${PREVIOUS_PUBKEY:+--previous-pubkey "$PREVIOUS_PUBKEY"} --summary "$GITHUB_STEP_SUMMARY"
       - name: Render the screenshots
         id: shots
         env:
           PREVIOUS: ${{ steps.previous.outputs.previous }}
-        run: tool/target/release/ember-app shots "$RUNNER_TEMP/shots" --previous "$PREVIOUS"
+          PREVIOUS_PUBKEY: ${{ steps.key.outputs.previous }}
+        run: tool/target/release/ember-app shots "$RUNNER_TEMP/shots" --previous "$PREVIOUS" ${PREVIOUS_PUBKEY:+--previous-pubkey "$PREVIOUS_PUBKEY"}
       # Also when an app failed: its pictures help to see why. There are none when no app changed.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: ${{ !cancelled() && steps.shots.outcome != 'skipped' }}

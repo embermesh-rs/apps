@@ -50,16 +50,26 @@ pub fn signed_catalog(dir: &Path, key: &VerifyingKey) -> Result<Catalog, Error> 
     Catalog::parse(&bytes).map_err(Error::Rules)
 }
 
-/// The last catalog, checked against `key`.
+/// The last catalog, checked against the key that was given for it, or else against the one `current`
+/// gives.
 ///
 /// # Errors
 ///
-/// As [`signed_catalog`].
-pub fn last(previous: &Before, key: &VerifyingKey) -> Result<Option<Catalog>, Error> {
-    match previous {
-        Before::None => Ok(None),
-        Before::In(dir) => signed_catalog(dir, key).map(Some),
-    }
+/// As [`signed_catalog`], and when there is no usable key.
+pub fn last(
+    previous: &Before,
+    current: impl FnOnce() -> Result<VerifyingKey, Error>,
+) -> Result<Option<Catalog>, Error> {
+    let Before::In { dir, pubkey } = previous else {
+        return Ok(None);
+    };
+    let key = match pubkey {
+        Some(hex) => {
+            key::public(hex).map_err(|e| Error::Failed(format!("--previous-pubkey: {e}")))?
+        }
+        None => current()?,
+    };
+    signed_catalog(dir, &key).map(Some)
 }
 
 /// Checks a whole release: its files in `dir`, and that `catalog`, which was read from there, may

@@ -4,9 +4,9 @@
 use em_appkit::cfg::{AppId, Broken, Perms};
 use em_appkit::package::{CODE_MAX, FileBuf, Package};
 
+use crate::diagnose;
 use crate::report::Finding;
 use crate::tar;
-use crate::version::Version;
 
 /// The most files of an app.
 pub const FILES_MAX: usize = 64;
@@ -16,7 +16,7 @@ const CFG: &str = "APP.CFG";
 const LICENSE: &str = "LICENSE";
 
 /// The permissions by the names `APP.CFG` has for them, in the order of their bits.
-const PERMISSIONS: [(Perms, &str); 5] = [
+pub(crate) const PERMISSIONS: [(Perms, &str); 5] = [
     (Perms::FULLSCREEN, "fullscreen"),
     (Perms::CONTACTS, "contacts"),
     (Perms::CHANNELS, "channels"),
@@ -25,7 +25,7 @@ const PERMISSIONS: [(Perms, &str); 5] = [
 ];
 
 /// All permissions: the store has apps for every firmware.
-fn served() -> Perms {
+pub(crate) fn served() -> Perms {
     PERMISSIONS
         .iter()
         .fold(Perms::NONE, |all, (p, _)| all.with(*p))
@@ -52,6 +52,17 @@ pub fn is_code(name: &str) -> bool {
     name == CFG || name.ends_with(".LUA")
 }
 
+/// The rule for an id, in words.
+pub(crate) const WHAT_AN_ID_IS: &str = "1 to 8 of A-Z, 0-9, _ and -, the first a letter or a digit";
+
+/// Whether Windows keeps this name, an id or a file's without its extension, for a device. Nobody could
+/// check out the repository or copy the app to a card there.
+pub fn is_reserved(base: &str) -> bool {
+    let port = base.strip_prefix("COM").or(base.strip_prefix("LPT"));
+    matches!(base, "CON" | "PRN" | "AUX" | "NUL")
+        || port.is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']))
+}
+
 /// Whether the handheld can have a file with this name.
 fn good_name(name: &str) -> bool {
     let id = |s: &str| AppId::new(s.as_bytes()).is_some();
@@ -69,7 +80,7 @@ fn good_name(name: &str) -> bool {
 fn explain(why: Broken) -> &'static str {
     match why {
         Broken::NoCfg => "there is no APP.CFG",
-        Broken::BadCfg => "APP.CFG breaks a rule: see docs/format.md and the guide for apps",
+        Broken::BadCfg => "it breaks a rule: see docs/format.md and the guide for apps",
         Broken::NoMain => "there is no MAIN.LUA",
         Broken::IdMismatch => "id in APP.CFG is not the name of the folder",
         Broken::DuplicateFile => "two files have the same name",
@@ -126,6 +137,14 @@ impl App {
                         perhaps a dot and 1 to 3 of them";
             bad("E_NAME", name, text.into());
         }
+        let reserved = "Windows reserves this name, so the app could not be copied there";
+        if is_reserved(id.as_str()) {
+            bad("E_NAME", "", reserved.into());
+        }
+        let base = |name: &str| is_reserved(name.split('.').next().unwrap_or_default());
+        for (name, _) in files.iter().filter(|f| base(&f.0)) {
+            bad("E_NAME", name, reserved.into());
+        }
         let assets = files.iter().filter(|f| !is_code(&f.0));
         if assets.map(|f| f.1.len()).sum::<usize>() > ASSETS_MAX {
             let text = format!("the assets have more than {ASSETS_MAX} bytes together");
@@ -156,15 +175,27 @@ impl App {
         let package = match Package::build(id, code.collect(), served()) {
             Ok(p) => Some(p),
             Err(why) => {
-                bad("E_APP", "", explain(why).into());
+                // Of these, the lines of APP.CFG can say more.
+                let cfg = match why {
+                    Broken::BadCfg | Broken::IdMismatch | Broken::TooBigMemory => {
+                        files.iter().find(|f| f.0 == CFG)
+                    }
+                    _ => None,
+                };
+                let more = cfg.map_or_else(Vec::new, |f| diagnose::app_cfg(&f.1, id.as_str()));
+                if more.is_empty() {
+                    let file = if cfg.is_some() { CFG } else { "" };
+                    bad("E_APP", file, explain(why).into());
+                }
+                for text in more {
+                    bad("E_APP", CFG, text);
+                }
                 None
             }
         };
         let version = package.as_ref().map(|p| p.cfg().version.as_str());
-        if version.is_some_and(|v| Version::parse(v).is_none()) {
-            let text = "version is major.minor or major.minor.patch, each 0 to 9999 without \
-                        leading zeros";
-            bad("E_VERSION", CFG, text.into());
+        if let Some(why) = version.and_then(diagnose::version_text) {
+            bad("E_VERSION", CFG, why);
         }
         let permissions = package.as_ref().and_then(|p| names(p.cfg().perms));
         if package.is_some() && permissions.is_none() {
@@ -318,6 +349,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn names_that_windows_reserves() {
+        for name in ["CON", "PRN", "AUX", "NUL", "COM1", "COM9", "LPT1", "LPT9"] {
+            assert!(is_reserved(name), "{name}");
+            for file in [
+                name.to_owned(),
+                format!("{name}.TXT"),
+                format!("{name}.LUA"),
+            ] {
+                assert_eq!(codes(with(&file, b"")), ["E_NAME"], "{file}");
+            }
+            let found = App::new(id(name), sample(name, "1.0", "")).unwrap_err();
+            assert_eq!((found.len(), found[0].code), (1, "E_NAME"), "{name}");
+        }
+        for name in [
+            "CONS", "ICON", "COM", "COM0", "COM10", "LPT", "LPTX", "AUX-1",
+        ] {
+            assert!(!is_reserved(name), "{name}");
+            assert!(App::new(id("T"), with(name, b"")).is_ok(), "{name}");
+        }
+    }
+
+    #[test]
     fn rules_of_the_store() {
         assert_eq!(codes(with("LICENSE", b" \n")), ["E_LICENSE"]);
         assert_eq!(codes(with("LICENSE", b"\xff")), ["E_LICENSE"]);
@@ -327,6 +380,8 @@ pub(crate) mod tests {
         assert_eq!(codes(sample("T", "1.0-rc", "")), ["E_VERSION"]);
         assert_eq!(codes(sample("U", "1.0", "")), ["E_APP"]);
         assert_eq!(codes(sample("T", "1.0", "permissions=root\n")), ["E_APP"]);
+        assert_eq!(codes(sample("T", "9999.9999.9999", "")), ["E_APP"]);
+        assert!(App::new(id("T"), sample("T", "9999.9999.99", "")).is_ok());
         let room = ASSETS_MAX - "MIT".len();
         assert!(App::new(id("T"), with("A.BIN", &vec![0; room])).is_ok());
         assert_eq!(codes(with("A.BIN", &vec![0; room + 1])), ["E_SIZE"]);

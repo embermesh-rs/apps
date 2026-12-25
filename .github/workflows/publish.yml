@@ -32,6 +32,10 @@ on:
         description: Make the first catalog (fails when there is one)
         type: boolean
         default: false
+      previous_pubkey:
+        description: After a replaced signing key, the old public key (64 lowercase hex digits)
+        type: string
+        required: false
 
 permissions: {}
 
@@ -44,6 +48,8 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   PUBLISH_MODE: ${{ inputs.first && 'first' || 'later' }}
+  # Empty, except after a replaced key.
+  PREVIOUS_PUBKEY: ${{ inputs.previous_pubkey }}
 
 # With this name GitHub adds `pipefail`.
 defaults:
@@ -199,7 +205,7 @@ jobs:
       - name: Render the screenshots
         env:
           PREVIOUS: ${{ steps.previous.outputs.previous }}
-        run: '"$RUNNER_TEMP/bin/ember-app" shots "$RUNNER_TEMP/shots" --previous "$PREVIOUS"'
+        run: '"$RUNNER_TEMP/bin/ember-app" shots "$RUNNER_TEMP/shots" --previous "$PREVIOUS" ${PREVIOUS_PUBKEY:+--previous-pubkey "$PREVIOUS_PUBKEY"}'
       - name: SHA-256 of the pictures
         id: sha256
         run: |
@@ -397,4 +403,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           NUMBER: ${{ needs.pack.outputs.number }}
           PREVIOUS_NUMBER: ${{ steps.previous.outputs.number }}
-        run: bash scripts/publish-catalog.sh dist "$NUMBER" "$PREVIOUS_NUMBER"
+          PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
+        # main again: a job that is run again later must not publish a catalog from before a newer block.
+        run: |
+          bash scripts/check-commit.sh "$PREVIOUS_COMMIT"
+          bash scripts/publish-catalog.sh dist "$NUMBER" "$PREVIOUS_NUMBER"

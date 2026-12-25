@@ -7,18 +7,14 @@ use std::path::PathBuf;
 pub enum Before {
     /// `none`: there is none.
     None,
-    /// The folder it is in.
-    In(PathBuf),
-}
-
-impl From<String> for Before {
-    fn from(s: String) -> Self {
-        if s == "none" {
-            Self::None
-        } else {
-            Self::In(s.into())
-        }
-    }
+    /// There is one.
+    In {
+        /// The folder it is in.
+        dir: PathBuf,
+        /// The key it is signed with, as `--previous-pubkey` gives it; `None` when that is the key of
+        /// now.
+        pubkey: Option<String>,
+    },
 }
 
 /// The arguments of one command, taken out one by one.
@@ -83,6 +79,35 @@ impl Args {
     pub fn need(&mut self, name: &str) -> Result<String, String> {
         self.option(name)
             .ok_or_else(|| format!("{name} is missing"))
+    }
+
+    /// The value of `--previous`, with that of `--previous-pubkey`.
+    ///
+    /// # Errors
+    ///
+    /// There is a key, but no folder with a catalog.
+    pub fn previous(&mut self) -> Result<Option<Before>, String> {
+        let pubkey = self.option("--previous-pubkey");
+        match self.option("--previous") {
+            Some(dir) if dir != "none" => Ok(Some(Before::In {
+                dir: dir.into(),
+                pubkey,
+            })),
+            _ if pubkey.is_some() => {
+                Err("--previous-pubkey is only for a --previous with a folder".into())
+            }
+            none => Ok(none.map(|_| Before::None)),
+        }
+    }
+
+    /// As [`Args::previous`], for a command that must know.
+    ///
+    /// # Errors
+    ///
+    /// Also when `--previous` is missing.
+    pub fn need_previous(&mut self) -> Result<Before, String> {
+        self.previous()?
+            .ok_or_else(|| "--previous is missing".into())
     }
 
     /// The next argument that is no option; `name` is what the help text calls it.

@@ -8,6 +8,7 @@ use std::fmt::Write;
 
 use ember_store::catalog::{Catalog, FileFacts, Listed, Release, Wanted};
 use ember_store::report::{Error, Finding};
+use ember_store::succession;
 use ember_store::text::{code_span, html};
 
 use crate::history::Last;
@@ -15,6 +16,10 @@ use crate::plan::{Next, Repo};
 
 /// The largest summary, bytes. GitHub shows none of one that is larger than 1 MiB.
 pub const SUMMARY_MAX: usize = 900 * 1024;
+
+/// The characters after which a quoted line goes on in the next one, so that nobody has to scroll to the
+/// side to see all of it.
+const LINE_MAX: usize = 100;
 
 /// What is written while a text is made from its parts.
 #[derive(Default)]
@@ -38,13 +43,33 @@ fn not_ascii(s: &str) -> Option<String> {
     (!all.is_empty()).then(|| all.join(", "))
 }
 
+/// `line` in pieces of at most [`LINE_MAX`] characters, at least one.
+fn pieces(line: &str) -> impl Iterator<Item = &str> {
+    let mut rest = Some(line);
+    std::iter::from_fn(move || {
+        let all = rest.take()?;
+        let Some((at, _)) = all.char_indices().nth(LINE_MAX) else {
+            return Some(all);
+        };
+        let (piece, more) = all.split_at(at);
+        rest = Some(more);
+        Some(piece)
+    })
+}
+
 impl Out {
     /// Sets text of the repository apart. `what` is from the tool.
     fn quote(&mut self, what: &str, old: Option<&str>, new: &str) {
         line!(self.text, "{what}");
         for (mark, value) in [("-", old), ("+", Some(new))] {
             for part in value.iter().flat_map(|v| v.split('\n')) {
-                line!(self.text, "{mark} {}", html(part));
+                // The second character is a space only where a line of the text begins, and no text can
+                // change that.
+                let mut goes_on = ' ';
+                for piece in pieces(part) {
+                    line!(self.text, "{mark}{goes_on}{}", html(piece));
+                    goes_on = '~';
+                }
             }
         }
         self.text.push('\n');
@@ -195,9 +220,15 @@ fn blocks_and_retirements(out: &mut Out, new: &Catalog, old: Option<&Catalog>) {
         let what = format!("{} {}", b.id, b.version);
         if before.is_none() {
             let hash = &b.code_hash;
+            let source = if succession::confirmed(old, new, b) {
+                ""
+            } else {
+                "; **no catalog confirmed this hash**: the app was retired before, and the hash is \
+                 from `code_hash` in `store.toml`"
+            };
             line!(
                 out.facts,
-                "- `{what}`: **blocked now, for good**; code hash `{hash}`"
+                "- `{what}`: **blocked now, for good**; code hash `{hash}`{source}"
             );
         }
         if before.is_none_or(|o| o.reason != b.reason) {
@@ -222,6 +253,29 @@ fn blocks_and_retirements(out: &mut Out, new: &Catalog, old: Option<&Catalog>) {
     }
 }
 
+fn maintainers(out: &mut Out, repo: &Repo, last: &Last) {
+    let now = &repo.store.maintainers;
+    if last.maintainers.as_ref() == Some(now) {
+        return;
+    }
+    let old = last.maintainers.as_ref().map(|m| m.join(", "));
+    if old.is_some() {
+        line!(
+            out.facts,
+            "- `store.toml`: **the maintainers have changed**"
+        );
+    }
+    let what = "store.toml: maintainers";
+    out.quote(what, old.as_deref(), &now.join(", "));
+    if last.unknown_maintainers() {
+        line!(
+            out.facts,
+            "- **Not compared**: `store.toml` at the commit of the last catalog cannot be read here, so \
+             changed maintainers are not noticed. The maintainers now are below."
+        );
+    }
+}
+
 /// Every difference between the last catalog and `next`. `packed` is whether the pictures, the time and
 /// the commit in `next` are real; `check` has stand-ins for them.
 ///
@@ -232,6 +286,13 @@ pub fn changes(repo: &Repo, last: &Last, next: &Next, packed: bool) -> Result<St
     let old = last.catalog.as_ref();
     let new = &next.catalog;
     let mut out = Out::default();
+    if last.new_key {
+        line!(
+            out.facts,
+            "- `keys/catalog.pub`: **the signing key was replaced**"
+        );
+    }
+    maintainers(&mut out, repo, last);
     for a in &new.apps {
         let old = old.and_then(|o| o.app(&a.id));
         app(&mut out, a, old, last, repo);
@@ -289,7 +350,7 @@ pub fn changes(repo: &Repo, last: &Last, next: &Next, packed: bool) -> Result<St
     }
     if !out.text.is_empty() {
         all += "\nFrom the repository, written by the authors and not by the tool; `-` is before, `+` is \
-                now:\n\n<pre>\n";
+                now, and a line with `~` after that goes on from the one above:\n\n<pre>\n";
         all += &out.text;
         all += "</pre>\n";
     }
@@ -336,4 +397,27 @@ pub fn failure(title: &str, why: &Error) -> String {
 fn finding(f: &Finding) -> String {
     let (path, text) = (code_span(&f.path), code_span(&f.text));
     format!("- {} {path}: {text}\n", f.code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_lines_go_on_in_the_next() {
+        let count = |n: usize| {
+            pieces(&"\u{e9}".repeat(n))
+                .map(|p| p.chars().count())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(count(0), [0]);
+        assert_eq!(count(LINE_MAX), [LINE_MAX]);
+        assert_eq!(count(LINE_MAX + 1), [LINE_MAX, 1]);
+        let mut out = Out::default();
+        // The break comes before the escapes, so none of them is cut.
+        let text = format!("{}<b>\n~ b", "a".repeat(LINE_MAX - 1));
+        out.quote("x", Some(""), &text);
+        let first = format!("{}&lt;", "a".repeat(LINE_MAX - 1));
+        assert_eq!(out.text, format!("x\n- \n+ {first}\n+~b&gt;\n+ ~ b\n\n"));
+    }
 }

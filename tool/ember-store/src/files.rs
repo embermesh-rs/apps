@@ -88,6 +88,18 @@ pub fn read(path: &Path, max: usize) -> Result<Vec<u8>, ReadError> {
     Ok(out)
 }
 
+/// The bytes a file has now, without reading it.
+///
+/// # Errors
+///
+/// See [`ReadError`].
+pub fn size(path: &Path) -> Result<u64, ReadError> {
+    let meta = fs::symlink_metadata(path)?;
+    meta.is_file()
+        .then_some(meta.len())
+        .ok_or(ReadError::NotAFile)
+}
+
 /// What a folder holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[allow(missing_docs, reason = "the names say it")]
@@ -290,6 +302,9 @@ mod tests {
         assert_eq!(read(&at("f"), 5).unwrap(), b"12345");
         assert!(matches!(read(&at("f"), 4), Err(ReadError::TooLarge(4))));
         assert!(matches!(read(&at("link"), 9), Err(ReadError::NotAFile)));
+        assert_eq!(size(&at("f")).unwrap(), 5);
+        assert!(matches!(size(&at("link")), Err(ReadError::NotAFile)));
+        assert!(matches!(size(&at("none")), Err(ReadError::Missing)));
         assert!(matches!(read(d.path(), 9), Err(ReadError::NotAFile)));
         assert!(matches!(read(&at("none"), 9), Err(ReadError::Missing)));
         let kinds = list(d.path(), 2).unwrap().unwrap();

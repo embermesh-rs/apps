@@ -12,6 +12,7 @@
 pub mod app;
 pub mod args;
 pub mod catalog;
+pub(crate) mod diagnose;
 pub mod dist;
 pub mod files;
 pub mod key;

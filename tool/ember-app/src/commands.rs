@@ -128,24 +128,43 @@ fn repo_key(root: &Path) -> Result<VerifyingKey, Error> {
     key.map_err(|why| Error::Failed(format!("{PUBLIC_KEY}: {why}")))
 }
 
-/// The last catalog, checked against the key in the repository, and the store files of that time.
+/// The last catalog, checked against its key, and the store files of that time.
 fn last(root: &Path, previous: &Before) -> Result<Last, Error> {
-    let catalog = match previous {
-        Before::None => None,
-        Before::In(_) => dist::last(previous, &repo_key(root)?)?,
-    };
-    Ok(Last::read(root, catalog))
+    let catalog = dist::last(previous, || repo_key(root))?;
+    let mut last = Last::read(root, catalog);
+    if let Before::In {
+        pubkey: Some(old), ..
+    } = previous
+    {
+        last.new_key = key::public(old).ok() != Some(repo_key(root)?);
+    }
+    Ok(last)
 }
 
 /// A notice when changes of the store files cannot be seen.
 fn unseen(repo: &Repo, last: &Last) -> Option<Finding> {
     let unknown = last.unknown(repo.apps.keys());
+    let mut missed = Vec::new();
+    if last.unknown_maintainers() {
+        missed.push("changed maintainers are not noticed".to_owned());
+    }
+    if !unknown.is_empty() {
+        missed.push(format!(
+            "changed owners and changed steps of screenshots are not noticed for: {}",
+            unknown.join(", ")
+        ));
+    }
+    let path = if unknown.is_empty() {
+        "store.toml"
+    } else {
+        "apps"
+    };
     let text = format!(
         "the commit of the last catalog, or its store files, cannot be read from the Git history here, \
-         so changed owners and changed steps of screenshots are not noticed for: {}",
-        unknown.join(", ")
+         so {}",
+        missed.join(", and ")
     );
-    (!unknown.is_empty()).then(|| Finding::new("N_HISTORY", "apps", text))
+    (!missed.is_empty()).then(|| Finding::new("N_HISTORY", path, text))
 }
 
 /// All rules, on all apps. With `ids`, findings about other apps are left out.
@@ -204,7 +223,7 @@ fn check_owners(head: &Path, base: &Path, actor: &str) -> Result<(), Error> {
             return Ok(Owned::Absent);
         }
         let page = repo::store_file(root, id)?;
-        Ok(page.map_or(Owned::Unclear, |p| Owned::By(p.owners)))
+        Ok(page.map_or_else(Owned::Unclear, |p| Owned::By(p.owners)))
     };
     let mut apps = BTreeMap::new();
     for id in changed
@@ -222,6 +241,16 @@ fn check_owners(head: &Path, base: &Path, actor: &str) -> Result<(), Error> {
     done(owners::decide(actor, &changed, &sides))
 }
 
+/// Shows the list of all steps, which has line ends of its own.
+fn list_steps() {
+    eprintln!("The steps are:\n{}", Step::HELP);
+}
+
+/// Names the app that runs now: one that ignores its stop ends the program, and nothing more is said.
+fn starting(id: &str) {
+    eprintln!("ember-app: starting {}", visible(id));
+}
+
 /// Plays one app for its author.
 fn play(root: &Path, id: &str, out: &Path, steps: &[String]) -> Result<(), Error> {
     let app = AppId::new(id.as_bytes()).filter(|_| root.join("apps").join(id).is_dir());
@@ -229,18 +258,25 @@ fn play(root: &Path, id: &str, out: &Path, steps: &[String]) -> Result<(), Error
         return Err(Error::Failed(format!("apps/{id}: there is no such app")));
     };
     let steps = if steps.is_empty() {
-        repo::store_file(root, id)?.map_err(Error::Rules)?.steps()
+        let page = repo::store_file(root, id)?.map_err(|found| {
+            // Each text begins with the field it is about.
+            if found.iter().any(|f| f.text.starts_with("screenshots ")) {
+                list_steps();
+            }
+            Error::Rules(found)
+        })?;
+        page.steps()
     } else {
         let parsed: Result<Vec<_>, _> = steps.iter().map(|s| parse_step(s)).collect();
         parsed
             .map_err(|e| {
-                // The list of all steps has line ends of its own.
-                eprintln!("The steps are:\n{}", Step::HELP);
+                list_steps();
                 Error::Failed(e)
             })?
             .concat()
     };
     let app = repo::app(root, app)?.map_err(Error::Rules)?;
+    starting(id);
     let run =
         player::run(&app, steps).map_err(|e| Error::rule("E_RUN", format!("apps/{id}"), e))?;
     fs::create_dir_all(out).map_err(failed(out))?;
@@ -295,6 +331,7 @@ fn shots(root: &Path, out: &Path, previous: &Before) -> Result<(), Error> {
         }
         let mut bad =
             |text: String| found.push(Finding::new("E_SHOTS", format!("apps/{id}"), text));
+        starting(id);
         let run = match player::run(app, page.steps()) {
             Ok(run) => run,
             Err(why) => {
@@ -425,7 +462,7 @@ fn pack(
 fn verify(dist: &Path, pubkey: &str, previous: Option<&Before>) -> Result<(), Error> {
     let public = key::public(pubkey).map_err(|e| Error::Failed(format!("--pubkey: {e}")))?;
     let catalog = dist::signed_catalog(dist, &public)?;
-    let last = previous.map(|p| dist::last(p, &public)).transpose()?;
+    let last = previous.map(|p| dist::last(p, || Ok(public))).transpose()?;
     let last = match &last {
         None => Previous::Unknown,
         Some(None) => Previous::None,

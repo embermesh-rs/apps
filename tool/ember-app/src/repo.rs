@@ -49,6 +49,42 @@ pub fn store_file(root: &Path, id: &str) -> Result<Result<StoreFile, Vec<Finding
     })
 }
 
+/// The room that some files of an app have together.
+struct Room {
+    max: usize,
+    /// What they have, by their sizes.
+    used: u64,
+    /// The largest of them, and its size.
+    largest: Option<(String, u64)>,
+    /// What is left for those not read yet.
+    left: usize,
+}
+
+impl Room {
+    fn new(max: usize) -> Self {
+        Self {
+            max,
+            used: 0,
+            largest: None,
+            left: max,
+        }
+    }
+
+    fn add(&mut self, name: &str, size: u64) {
+        self.used = self.used.saturating_add(size);
+        if self.largest.as_ref().is_none_or(|l| l.1 < size) {
+            self.largest = Some((name.to_owned(), size));
+        }
+    }
+
+    /// The largest file, when all of them do not fit.
+    fn too_large(&self) -> Option<&(String, u64)> {
+        self.largest
+            .as_ref()
+            .filter(|_| self.used > self.max as u64)
+    }
+}
+
 /// Reads the folder of the app `id` in `root`.
 ///
 /// # Errors
@@ -63,7 +99,36 @@ pub fn app(root: &Path, id: AppId) -> Result<Result<App, Vec<Finding>>, Error> {
         return Ok(Err(vec![Finding::new("E_FOLDER", path, text)]));
     };
     let (mut found, mut all) = (Vec::new(), Vec::new());
-    let (mut code, mut assets) = (CODE_MAX, ASSETS_MAX);
+    let (mut code, mut assets) = (Room::new(CODE_MAX), Room::new(ASSETS_MAX));
+    // The sizes come first: only with all of them it is clear which file is the one too large.
+    for (name, kind) in &entries {
+        let Some(name) = name.to_str().filter(|_| *kind == Kind::File) else {
+            continue;
+        };
+        let size = match files::size(&folder.join(name)) {
+            Ok(size) => size,
+            // Reading it finds that too.
+            Err(_) => continue,
+        };
+        let room = if is_code(name) {
+            &mut code
+        } else {
+            &mut assets
+        };
+        room.add(name, size);
+    }
+    for (room, what) in [
+        (&code, "APP.CFG and the .LUA files"),
+        (&assets, "all other files"),
+    ] {
+        if let Some((name, size)) = room.too_large() {
+            let text = format!(
+                "too large: it has {size} bytes, and {what} have {} together, more than {}",
+                room.used, room.max
+            );
+            found.push(Finding::new("E_SIZE", format!("{path}/{name}"), text));
+        }
+    }
     for (name, kind) in entries {
         let shown = format!("{path}/{}", name.to_string_lossy());
         if kind != Kind::File {
@@ -75,23 +140,22 @@ pub fn app(root: &Path, id: AppId) -> Result<Result<App, Vec<Finding>>, Error> {
             found.push(Finding::new("E_NAME", shown, "the name is not UTF-8"));
             continue;
         };
-        // What is left for all files together also limits this one.
-        let left = if is_code(name) {
+        let room = if is_code(name) {
             &mut code
         } else {
             &mut assets
         };
-        match files::read(&folder.join(name), *left) {
+        if room.too_large().is_some() {
+            continue;
+        }
+        // What is left for all files together also limits this one, in case it has grown since.
+        match files::read(&folder.join(name), room.left) {
             Ok(bytes) => {
-                *left -= bytes.len();
+                room.left -= bytes.len();
                 all.push((name.to_owned(), bytes));
             }
-            Err(ReadError::TooLarge(_)) => {
-                let text = format!(
-                    "too large: APP.CFG and the .LUA files have at most {CODE_MAX} bytes together, \
-                     all other files {ASSETS_MAX}"
-                );
-                found.push(Finding::new("E_SIZE", shown, text));
+            Err(e @ ReadError::TooLarge(_)) => {
+                found.push(Finding::new("E_SIZE", shown, e.to_string()));
             }
             Err(e) => found.push(rule("E_FOLDER", &shown, e)?),
         }

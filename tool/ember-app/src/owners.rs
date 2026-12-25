@@ -24,8 +24,8 @@ pub fn app_of(path: &str) -> Option<&str> {
 pub enum Owned {
     /// There is nothing with this id.
     Absent,
-    /// There is something, but no valid store file: nobody owns it.
-    Unclear,
+    /// There is something, but no valid store file, for these reasons: nobody owns it.
+    Unclear(Vec<Finding>),
     /// These logins.
     By(Vec<String>),
 }
@@ -61,9 +61,10 @@ pub fn decide(actor: &str, changed: &[String], sides: &Sides) -> Vec<Finding> {
         .collect::<BTreeSet<_>>()
     {
         let path = format!("apps/{id}");
+        let unclear = Owned::Unclear(Vec::new());
         let (base, head) = match sides.apps.get(id) {
             Some((base, head)) => (base, head),
-            None => (&Owned::Unclear, &Owned::Unclear),
+            None => (&unclear, &unclear),
         };
         let new = *base == Owned::Absent;
         if new && sides.retired.contains(id) {
@@ -74,12 +75,24 @@ pub fn decide(actor: &str, changed: &[String], sides: &Sides) -> Vec<Finding> {
         if maintainer || matches!(owners, Owned::By(list) if has_login(list, actor)) {
             continue;
         }
-        let text = if new {
-            "the author of a new app must be in its owners"
-        } else {
-            "only its owners before this change, or a maintainer, may change this app"
+        let text = match (new, owners) {
+            (true, Owned::Unclear(_)) => {
+                "the store file of this new app is missing or breaks a rule, so its owners are not known"
+            }
+            (true, _) => "the author of a new app must be in its owners",
+            (false, Owned::Unclear(_)) => {
+                "the store file before this change is missing or breaks a rule, so only a maintainer \
+                 may change this app"
+            }
+            (false, _) => {
+                "only its owners before this change, or a maintainer, may change this app"
+            }
         };
         found.push(Finding::new("E_OWNER", path, text));
+        // What is wrong before the change is not for its author to mend.
+        if let (true, Owned::Unclear(why)) = (new, owners) {
+            found.extend(why.iter().cloned());
+        }
     }
     found
 }
@@ -118,7 +131,12 @@ mod tests {
             ("GONE", by("ann"), Owned::Absent),
             ("NEW", Owned::Absent, by("bob")),
             ("OLD", Owned::Absent, by("bob")),
-            ("HALF", Owned::Unclear, by("bob")),
+            ("HALF", Owned::Unclear(vec![]), by("bob")),
+            (
+                "WRONG",
+                Owned::Absent,
+                Owned::Unclear(vec![Finding::new("E_STORE", "x", "y")]),
+            ),
         ];
         let sides = Sides {
             maintainers: vec!["Boss".into()],
@@ -145,6 +163,8 @@ mod tests {
         // A file that moves from one app to another needs both.
         assert_eq!(codes("ann", &["apps/A/X", "apps/NEW/X"]), no);
         assert_eq!(codes("bob", &["apps/HALF/X"]), no);
+        assert_eq!(codes("bob", &["apps/WRONG/X"]), ["E_OWNER", "E_STORE"]);
+        assert_eq!(codes("boss", &["apps/WRONG/X"]), yes);
         assert_eq!(codes("ann", &["apps/A/X", "store.toml"]), no);
         assert_eq!(codes("ann", &["apps/a/X"]), no);
         assert_eq!(codes("ann", &["apps/UNKNOWN/X"]), no);

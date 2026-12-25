@@ -44,7 +44,9 @@ pub fn ember(root: &Path, args: &[&str], stdin: &str) -> Ran {
     )
 }
 
-/// Runs `ember-sign` in `root`. Cargo builds it beside `ember-app` for the tests of the workspace.
+/// Runs `ember-sign` in `root`. It must have been built already: Cargo builds only the programs of the
+/// package under test, so run these tests with `cargo test --workspace`, which puts `ember-sign` beside
+/// `ember-app`. With `-p ember-app` it is missing, or an old one is used.
 pub fn ember_sign(root: &Path, args: &[&str], stdin: &str) -> Ran {
     let program = Path::new(env!("CARGO_BIN_EXE_ember-app"))
         .with_file_name(format!("ember-sign{}", std::env::consts::EXE_SUFFIX));
@@ -100,6 +102,15 @@ pub fn png(shade: u8) -> Vec<u8> {
     out
 }
 
+/// A random seed and its public key, in hex.
+fn new_key() -> (String, String) {
+    let mut seed = [0; 32];
+    let mut random = fs::File::open("/dev/urandom").unwrap();
+    std::io::Read::read_exact(&mut random, &mut seed).unwrap();
+    let public = hex(SigningKey::from_bytes(&seed).verifying_key().as_bytes());
+    (hex(&seed), public)
+}
+
 /// A repository with a key that was made for this test only.
 pub struct Repo {
     temp: TempDir,
@@ -111,13 +122,10 @@ pub struct Repo {
 
 impl Repo {
     pub fn new() -> Self {
-        let mut seed = [0; 32];
-        let mut random = fs::File::open("/dev/urandom").unwrap();
-        std::io::Read::read_exact(&mut random, &mut seed).unwrap();
-        let public = hex(SigningKey::from_bytes(&seed).verifying_key().as_bytes());
+        let (seed, public) = new_key();
         let repo = Self {
             temp: tempfile::tempdir().unwrap(),
-            seed: hex(&seed),
+            seed,
             public,
             commit: RefCell::new(COMMIT.into()),
         };
@@ -125,6 +133,14 @@ impl Repo {
         repo.write("keys/catalog.pub", format!("{}\n", repo.public));
         fs::create_dir(repo.at("shots")).unwrap();
         repo
+    }
+
+    /// Replaces the signing key, and gives the old public key.
+    pub fn replace_key(&mut self) -> String {
+        let (seed, public) = new_key();
+        self.seed = seed;
+        self.write("keys/catalog.pub", format!("{public}\n"));
+        std::mem::replace(&mut self.public, public)
     }
 
     pub fn root(&self) -> PathBuf {
@@ -221,6 +237,10 @@ impl Repo {
     }
 
     pub fn sign_as(&self, dist: &str, previous: &str, commit: &str) -> Ran {
+        self.sign_with(dist, previous, commit, &[])
+    }
+
+    pub fn sign_with(&self, dist: &str, previous: &str, commit: &str, more: &[&str]) -> Ran {
         let args = [
             dist,
             "--previous",
@@ -231,6 +251,7 @@ impl Repo {
             commit,
             "--key-stdin",
         ];
+        let args = [&args[..], more].concat();
         let ran = ember_sign(&self.root(), &args, &format!("{}\n", self.seed));
         assert!(
             !format!("{ran:?}").contains(&self.seed),

@@ -817,3 +817,170 @@ fn golden_vectors() {
     }
     ember(&vectors, &["verify", "dist", "--pubkey", &public], "").good();
 }
+
+#[test]
+fn a_block_after_the_retirement() {
+    let r = Repo::new();
+    r.app("ONE", "1.0");
+    r.app("TWO", "1.0");
+    r.commit();
+    r.publish("d1", "none");
+    let catalog = fs::read(r.at("d1/catalog.json")).unwrap();
+    let catalog = ember_store::catalog::Catalog::parse(&catalog).unwrap();
+    let hash = |id: &str| catalog.app(id).unwrap().versions[0].code_hash.clone();
+    let retired = "[[retired]]\nid = \"ONE\"\nreason = \"Gone.\"\n";
+    r.write("store.toml", format!("maintainers = [\"boss\"]\n{retired}"));
+    fs::remove_file(r.at("apps/ONE.toml")).unwrap();
+    fs::remove_dir_all(r.at("apps/ONE")).unwrap();
+    r.publish("d2", "d1");
+    r.app("TWO", "1.1");
+    r.publish("d3", "d2");
+
+    let block = |hash: &str| {
+        let hash = format!("code_hash = \"{hash}\"\n");
+        r.write("store.toml", format!("{BLOCK}{hash}{retired}"));
+    };
+    r.write("store.toml", format!("{BLOCK}{retired}"));
+    r.check("d3").bad(1, "code_hash is needed");
+    block(&hash("TWO"));
+    r.check("d3").bad(1, "its codeHash is that of TWO 1.0");
+    block(&hash("ONE"));
+    let created = "2026-01-02T03:05:00Z";
+    let ran = r
+        .pack_at("d4", "d3", created, &["--summary", "s.md"])
+        .good();
+    assert!(ran.err.contains("no catalog confirmed its code_hash"));
+    let text = summary(&r);
+    let fact = format!(
+        "- `ONE 1.0`: **blocked now, for good**; code hash `{}`; **no catalog confirmed this hash**",
+        hash("ONE")
+    );
+    assert!(text.contains(&fact), "{text}");
+    // The signer does not take the hash of another app either.
+    r.copy("d4", "x");
+    r.edit("x/catalog.json", &hash("ONE"), &hash("TWO"));
+    r.sign("x", "d3").bad(1, "its codeHash is that of TWO 1.0");
+    r.sign("d4", "d3").good();
+    r.verify("d4", Some("d3")).good();
+}
+
+#[test]
+fn the_signing_key_is_replaced() {
+    let mut r = Repo::new();
+    r.app("ONE", "1.0");
+    r.publish("d1", "none");
+    let old = r.replace_key();
+    r.app("ONE", "1.1");
+    let more = ["--previous-pubkey", old.as_str()];
+    let created = "2026-01-02T03:04:06Z";
+    let commit = r.commit.borrow().clone();
+    let public = r.public.clone();
+    let commands = [
+        vec!["check", "--previous", "d1"],
+        vec!["shots", "shots", "--previous", "d1"],
+        vec!["verify", "d2", "--pubkey", &public, "--previous", "d1"],
+    ];
+    let with = |args: &[&str], more: &[&str]| r.run(&[args, more].concat());
+
+    // Without the old key, the last catalog has the wrong signature for every command.
+    for args in &commands[..2] {
+        with(args, &[]).bad(1, "error[E_SIGNATURE]");
+        with(args, &more).good();
+        with(args, &["--previous-pubkey", &public]).bad(1, "error[E_SIGNATURE]");
+        with(args, &["--previous-pubkey", "00"]).bad(2, "--previous-pubkey: ");
+    }
+    r.pack_at("d2", "d1", created, &[])
+        .bad(1, "error[E_SIGNATURE]");
+    r.pack_at("d2", "d1", created, &more).good();
+    r.sign("d2", "d1").bad(1, "error[E_SIGNATURE]");
+    r.sign_with("d2", "d1", &commit, &["--previous-pubkey", "00"])
+        .bad(2, "--previous-pubkey: ");
+    r.sign_with("d2", "d1", &commit, &more).good();
+    with(&commands[2], &[]).bad(1, "error[E_SIGNATURE]");
+    with(&commands[2], &more).good();
+    with(&commands[0], &[&more[..], &["--summary", "s.md"]].concat()).good();
+    let text = summary(&r);
+    assert!(text.contains("**the signing key was replaced**"), "{text}");
+    // The new catalog is signed with the new key only, and the next one needs nothing special.
+    r.run(&["verify", "d2", "--pubkey", &old])
+        .bad(1, "error[E_SIGNATURE]");
+    r.app("ONE", "1.2");
+    r.publish("d3", "d2");
+}
+
+#[test]
+fn a_new_key_alone_makes_a_catalog() {
+    let mut r = Repo::new();
+    r.app("ONE", "1.0");
+    r.publish("d1", "none");
+    let same = r.public.clone();
+    let created = "2026-01-02T03:04:06Z";
+    let commit = r.commit.borrow().clone();
+    // The key of now, given as the old one, is no new key.
+    r.run(&["shots", "shots", "--previous", "d1"]).good();
+    let told = r.pack_at("x", "d1", created, &["--previous-pubkey", &same]);
+    assert!(told.good().out.contains("changed=false"));
+
+    let old = r.replace_key();
+    let more = ["--previous-pubkey", old.as_str()];
+    let told = r.pack_at("d2", "d1", created, &more).good();
+    assert_eq!(told.out, "number=2\nchanged=true\n");
+    r.sign_with("d2", "d1", &commit, &more).good();
+    r.run(&["verify", "d2", "--pubkey", &r.public]).good();
+}
+
+#[test]
+fn changed_maintainers_are_in_the_summary() {
+    let r = Repo::new();
+    r.app("ONE", "1.0");
+    r.commit();
+    r.publish("d1", "none");
+    let check = || {
+        let args = ["check", "--previous", "d1", "--summary", "s.md"];
+        (r.run(&args).good().err, summary(&r))
+    };
+    assert!(!check().1.contains("maintainers"));
+    r.write("store.toml", "maintainers = [\"boss\", \"eve\"]\n");
+    let (err, text) = check();
+    assert_eq!(err, "");
+    assert!(text.contains("- `store.toml`: **the maintainers have changed**\n"));
+    assert!(text.contains("\nstore.toml: maintainers\n- boss\n+ boss, eve\n"));
+    // Without the history this is said.
+    fs::remove_dir_all(r.at(".git")).unwrap();
+    let (err, text) = check();
+    assert!(err.contains("changed maintainers are not noticed"), "{err}");
+    assert!(text.contains("so changed maintainers are not noticed"));
+    assert!(text.contains("\nstore.toml: maintainers\n+ boss, eve\n"));
+}
+
+#[test]
+fn apps_are_named_before_they_start() {
+    let r = Repo::new();
+    r.app("ONE", "1.0");
+    r.write("apps/ONE/MAIN.LUA", "error('no')");
+    for args in [
+        &["run", "ONE", "out"][..],
+        &["shots", "out", "--previous", "none"],
+    ] {
+        let ran = r.run(args);
+        assert_eq!(ran.code, 1);
+        assert!(
+            ran.err.starts_with("ember-app: starting ONE\n"),
+            "{}",
+            ran.err
+        );
+    }
+}
+
+#[test]
+fn a_name_that_windows_reserves() {
+    let r = Repo::new();
+    r.app("AUX", "1.0");
+    r.check("none")
+        .bad(1, "error[E_NAME] apps/AUX: Windows reserves");
+    let r = Repo::new();
+    r.app("ONE", "1.0");
+    r.write("apps/ONE/NUL.LUA", "");
+    r.check("none")
+        .bad(1, "error[E_NAME] apps/ONE/NUL.LUA: Windows reserves");
+}

@@ -1,5 +1,6 @@
 //! What the store files said when the last catalog was made. The catalog holds neither the owners nor
-//! the steps of the screenshots, but it names its commit, and the Git history has them there.
+//! the steps of the screenshots nor the maintainers, but it names its commit, and the Git history has them
+//! there.
 
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -9,7 +10,7 @@ use std::process::{Command, Stdio};
 use ember_store::catalog::Catalog;
 use serde::Deserialize;
 
-use crate::store::STORE_FILE_MAX;
+use crate::store::{STORE_FILE_MAX, STORE_TOML_MAX, text_of};
 
 /// The part of an older store file that no catalog holds. The rules may have been others then, so it
 /// is only compared and shown.
@@ -21,6 +22,12 @@ pub struct Past {
     pub screenshots: Vec<String>,
 }
 
+/// The part of an older `store.toml` that no catalog holds.
+#[derive(Deserialize)]
+struct PastStore {
+    maintainers: Vec<String>,
+}
+
 /// The last catalog, and what the store files said at its commit.
 #[derive(Clone, Debug, Default)]
 pub struct Last {
@@ -28,17 +35,34 @@ pub struct Last {
     pub catalog: Option<Catalog>,
     /// By app. An app is missing when its file could not be read.
     pub pages: BTreeMap<String, Past>,
+    /// The maintainers; `None` when `store.toml` could not be read.
+    pub maintainers: Option<Vec<String>>,
+    /// Whether the signing key was replaced since. The next catalog is then worth publishing even when it
+    /// says nothing new, so that the newest one has a signature of the new key.
+    pub new_key: bool,
 }
 
 impl Last {
     /// Looks into the Git history at `root` for the apps of `catalog`, whose signature was checked.
     pub fn read(root: &Path, catalog: Option<Catalog>) -> Self {
-        let mut pages = BTreeMap::new();
+        let mut last = Self::default();
         if let Some(c) = &catalog {
+            let page = |id: &str| -> Option<Past> {
+                let file = format!("apps/{id}.toml");
+                toml::from_str(&past(root, &c.commit, &file, STORE_FILE_MAX)?).ok()
+            };
             let each = c.apps.iter();
-            pages.extend(each.filter_map(|a| Some((a.id.clone(), past(root, &c.commit, &a.id)?))));
+            (last.pages).extend(each.filter_map(|a| Some((a.id.clone(), page(&a.id)?))));
+            let store = past(root, &c.commit, "store.toml", STORE_TOML_MAX);
+            let store = store.and_then(|s| toml::from_str::<PastStore>(&s).ok());
+            last.maintainers = store.map(|s| s.maintainers);
         }
-        Self { catalog, pages }
+        Self { catalog, ..last }
+    }
+
+    /// Whether there is a catalog, but the maintainers of that time are not known.
+    pub fn unknown_maintainers(&self) -> bool {
+        self.catalog.is_some() && self.maintainers.is_none()
     }
 
     /// The ids in `apps` that the catalog has, but whose store file of that time is not known.
@@ -50,11 +74,12 @@ impl Last {
     }
 }
 
-/// The store file of the app `id` at `commit`. `None` when Git, the commit or a good file is missing.
-/// Both names have a fixed form, so neither can be an option. Nothing is fetched or written.
-fn past(root: &Path, commit: &str, id: &str) -> Option<Past> {
+/// The text of the file at `path` as it was at `commit`. `None` when Git, the commit or the file is
+/// missing, or it has more than `max` bytes. Both names have a fixed form, so neither can be an option.
+/// Nothing is fetched or written.
+fn past(root: &Path, commit: &str, path: &str, max: usize) -> Option<String> {
     let mut git = Command::new("git")
-        .args(["cat-file", "blob", &format!("{commit}:./apps/{id}.toml")])
+        .args(["cat-file", "blob", &format!("{commit}:./{path}")])
         .current_dir(root)
         .env("GIT_NO_LAZY_FETCH", "1")
         .stdin(Stdio::null())
@@ -67,9 +92,9 @@ fn past(root: &Path, commit: &str, id: &str) -> Option<Past> {
     let read = git
         .stdout
         .take()
-        .map(|out| out.take(STORE_FILE_MAX as u64 + 1).read_to_end(&mut bytes));
+        .map(|out| out.take(max as u64 + 1).read_to_end(&mut bytes));
     let done = git.wait().ok()?;
     read?.ok()?;
-    let whole = done.success() && bytes.len() <= STORE_FILE_MAX;
-    toml::from_str(str::from_utf8(&bytes).ok().filter(|_| whole)?).ok()
+    let whole = done.success() && bytes.len() <= max;
+    text_of(&bytes).filter(|_| whole)
 }

@@ -8,7 +8,11 @@ fn deceptive(c: char) -> bool {
             '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
 }
 
-/// Checks a text of 1 to `max` characters. `lines` allows line feeds.
+/// The most white space in a row. More could push the rest of a line out of view.
+const SPACES_MAX: usize = 2;
+
+/// Checks a text of 1 to `max` characters. `lines` allows line feeds, which are not counted as white
+/// space.
 ///
 /// # Errors
 ///
@@ -21,13 +25,24 @@ pub fn check(s: &str, max: usize, lines: bool) -> Result<(), String> {
     if count > max {
         return Err(format!("has {count} characters, more than {max}"));
     }
-    match s.chars().find(|&c| deceptive(c) && !(lines && c == '\n')) {
-        Some(c) => Err(format!(
+    if let Some(c) = s.chars().find(|&c| deceptive(c) && !(lines && c == '\n')) {
+        return Err(format!(
             "has the character U+{:04X}, which is not allowed here",
             u32::from(c)
-        )),
-        None => Ok(()),
+        ));
     }
+    let mut run = 0;
+    for c in s.chars() {
+        run = if c.is_whitespace() && c != '\n' {
+            run + 1
+        } else {
+            0
+        };
+        if run > SPACES_MAX {
+            return Err(format!("has more than {SPACES_MAX} spaces in a row"));
+        }
+    }
+    Ok(())
 }
 
 /// `s` on one line, with escapes such as `\u{a}` in place of what cannot be seen.
@@ -104,6 +119,16 @@ mod tests {
         }
         assert!(check("a\nb", 40, true).is_ok());
         assert!(check("a\nb", 40, false).is_err());
+    }
+
+    #[test]
+    fn white_space_in_a_row_is_limited() {
+        for good in ["a  b", "a \u{3000}b  c", "a\n\n\n\nb", "a  \n  b"] {
+            assert_eq!(check(good, 40, true), Ok(()), "{good:?}");
+        }
+        for bad in ["a   b", "   a", "a   ", "a \u{a0}\u{2003}b", "a\n   b"] {
+            assert!(check(bad, 40, true).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

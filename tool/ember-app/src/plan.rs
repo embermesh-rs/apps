@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ember_store::app::App;
 use ember_store::catalog::{
-    Blocked, CATALOG_MAX, Catalog, FileFacts, FileRef, Listed, Release, Retired, bad, hex,
-    package_name, shot_name,
+    Blocked, CATALOG, CATALOG_MAX, CATALOG_NOTICE, Catalog, FileFacts, FileRef, Listed, Release,
+    Retired, bad, hex, package_name, shot_name,
 };
 use ember_store::report::Finding;
 use ember_store::succession::{self, Previous};
@@ -39,7 +39,7 @@ pub struct Next {
     pub packages: BTreeMap<String, Vec<u8>>,
     /// The apps that need new screenshots.
     pub renders: BTreeSet<String>,
-    /// Whether it says anything new.
+    /// Whether it says anything new, or needs the signature of a new key.
     pub changed: bool,
     /// What is new, for people.
     pub notices: Vec<Finding>,
@@ -119,14 +119,18 @@ pub fn next(
         same.number = p.number;
         same.created.clone_from(&p.created);
         same.commit.clone_from(&p.commit);
-        next.changed = same != *p;
+        next.changed = same != *p || last.new_key;
+    }
+    let size = next.catalog.to_bytes().len();
+    if size > CATALOG_NOTICE {
+        let text = format!("has {size} bytes; more than {CATALOG_MAX} cannot be published");
+        next.notices.push(Finding::new("N_SIZE", CATALOG, text));
     }
     if !next.changed {
         // Nothing will follow the last catalog.
         return Ok(next);
     }
     // The rules that signing and verifying check, on what was made here.
-    let size = next.catalog.to_bytes().len();
     if size > CATALOG_MAX {
         found.push(bad(format!("has {size} bytes, more than {CATALOG_MAX}")));
     }
@@ -320,12 +324,13 @@ impl Plan {
 
     fn block(&mut self, b: &Block, previous: Option<&Catalog>) {
         let what = format!("blocked {} {}", b.id, b.version);
-        let mut bad = |text| {
+        let mut bad = |text: &str| {
             self.found
                 .push(Finding::new("E_BLOCKED", STORE, format!("{what}: {text}")))
         };
         // A block stays as it was made. The version of a new one is in this catalog or, when its app is
-        // retired in this one, in the last.
+        // retired in this one, in the last. When the last has its app as retired already, no catalog at
+        // hand has the version, and the hash comes from the maintainer.
         let version = Version::parse(&b.version);
         let mut before = previous.map_or(&[][..], |p| &p.blocked).iter();
         let before = before
@@ -336,11 +341,18 @@ impl Plan {
                 .or_else(|| previous?.release(&b.id, &b.version))
                 .map(|r| (&r.version, &r.code_hash))
         });
+        let retired = previous.is_some_and(|p| p.is_retired(&b.id));
         let (version, code_hash) = match (known, &b.code_hash) {
             (Some((_, known)), Some(given)) if known != given => {
                 return bad("code_hash is not the hash of the published version");
             }
             (Some((version, hash)), _) => (version.clone(), hash.clone()),
+            (None, Some(given)) if retired => (b.version.clone(), given.clone()),
+            (None, None) if retired => {
+                return bad(
+                    "the app was retired in an earlier catalog, so the version's code_hash is needed",
+                );
+            }
             (None, _) => return bad("neither this catalog nor the last one has this version"),
         };
         let new = Blocked {
@@ -350,7 +362,13 @@ impl Plan {
             reason: b.reason.clone(),
         };
         if before.is_none() {
-            let text = format!("{} {} is blocked now", new.id, new.version);
+            let mut text = format!("{} {} is blocked now", new.id, new.version);
+            if !succession::confirmed(previous, &self.next.catalog, &new) {
+                if let Some(why) = succession::unconfirmed(previous, &self.next.catalog, &new) {
+                    return bad(&why);
+                }
+                text += "; no catalog confirmed its code_hash";
+            }
             self.next
                 .notices
                 .push(Finding::new("N_BLOCKED", STORE, text));
@@ -403,6 +421,8 @@ mod tests {
         Last {
             catalog: previous.cloned(),
             pages: apps.map(|a| (a.id.clone(), past.clone())).collect(),
+            maintainers: Some(vec!["boss".into()]),
+            new_key: false,
         }
     }
 
@@ -628,6 +648,61 @@ mod tests {
         assert_eq!(errors(&r, None), ["E_BLOCKED"]);
         r.store.blocked = vec![block("1.0", Some("00".repeat(32)))];
         assert_eq!(errors(&r, Some(&first)), ["E_BLOCKED"]);
+    }
+
+    #[test]
+    fn a_version_of_an_app_that_was_retired_before() {
+        let first = make(&repo(&[("A", "1.0", ""), ("B", "1.0", "")]), None)
+            .unwrap()
+            .catalog;
+        let hash = |id: &str| first.app(id).unwrap().versions[0].code_hash.clone();
+        let mut r = repo(&[("B", "1.0", "")]);
+        r.store.retired.push(Retire {
+            id: "A".into(),
+            reason: "x".into(),
+        });
+        let two = make(&r, Some(&first)).unwrap().catalog;
+        r.store.blocked = vec![block("1.0", Some(hash("A")))];
+        let three = make(&r, Some(&two)).unwrap();
+        assert_eq!(three.catalog.blocked[0].code_hash, hash("A"));
+        assert_eq!(codes(&three.notices), ["N_BLOCKED"]);
+        assert!(three.notices[0].text.contains("no catalog confirmed"));
+        // From then on it is a block like any other, and its hash is known.
+        r.store.blocked = vec![block("1.0", None)];
+        assert!(!make(&r, Some(&three.catalog)).unwrap().changed);
+        r.store.blocked = vec![block("1.0", Some("00".repeat(32)))];
+        assert_eq!(errors(&r, Some(&three.catalog)), ["E_BLOCKED"]);
+
+        let refused = |r: &Repo, previous: &Catalog, says: &str| {
+            let found = make(r, Some(previous)).unwrap_err();
+            assert_eq!(codes(&found), ["E_BLOCKED"], "{found:?}");
+            assert!(found[0].text.contains(says), "{found:?}");
+        };
+        r.store.blocked = vec![block("1.0", None)];
+        refused(&r, &two, "code_hash is needed");
+        r.store.blocked = vec![block("1.0", Some(hash("B")))];
+        refused(&r, &two, "its codeHash is that of B 1.0");
+        // An app that is only retired now is in the last catalog, which knows its versions.
+        r.store.blocked = vec![block("1.1", Some("00".repeat(32)))];
+        refused(&r, &first, "neither this catalog nor the last one");
+        r.store.blocked[0].id = "NEVER".into();
+        refused(&r, &two, "neither this catalog nor the last one");
+    }
+
+    #[test]
+    fn a_large_catalog_is_noticed() {
+        let names: Vec<_> = (0..200).map(|n| format!("A{n}")).collect();
+        let mut r = repo(&names.iter().map(|n| (&**n, "1.0", "")).collect::<Vec<_>>());
+        assert!(!codes(&make(&r, None).unwrap().notices).contains(&"N_SIZE"));
+        for (_, page) in r.apps.values_mut() {
+            page.description = "\u{1f600}".repeat(1000);
+        }
+        let first = make(&r, None).unwrap();
+        assert!(codes(&first.notices).contains(&"N_SIZE"));
+        // Also when nothing is new.
+        let same = make(&r, Some(&first.catalog)).unwrap();
+        assert!(!same.changed);
+        assert_eq!(codes(&same.notices), ["N_SIZE"]);
     }
 
     #[test]

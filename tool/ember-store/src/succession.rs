@@ -42,14 +42,13 @@ pub fn check(
             next.created, p.created
         ));
     }
-    let retired = |c: &Catalog, id: &str| c.retired.iter().any(|r| r.id == id);
     for old in previous.map_or(&[][..], |p| &p.apps) {
-        if next.app(&old.id).is_none() && !retired(next, &old.id) {
+        if next.app(&old.id).is_none() && !next.is_retired(&old.id) {
             broken(format!("{} is neither in apps nor in retired", old.id));
         }
     }
     for old in previous.map_or(&[][..], |p| &p.retired) {
-        if !retired(next, &old.id) {
+        if !next.is_retired(&old.id) {
             broken(format!("{} is not in retired any more", old.id));
         }
     }
@@ -66,17 +65,11 @@ pub fn check(
         }
     }
     for new in &next.blocked {
-        let published = [Some(next), previous]
-            .into_iter()
-            .flatten()
-            .filter_map(|c| c.release(&new.id, &new.version))
-            .any(|r| (&r.version, &r.code_hash) == (&new.version, &new.code_hash));
-        if !published && !blocked_before.iter().any(|old| same(old, new)) {
-            broken(format!(
-                "blocked {} {}: neither this nor the previous catalog has this version with this \
-                 codeHash",
-                new.id, new.version
-            ));
+        if blocked_before.iter().any(|old| same(old, new)) || confirmed(previous, next, new) {
+            continue;
+        }
+        if let Some(why) = unconfirmed(previous, next, new) {
+            broken(format!("blocked {} {}: {why}", new.id, new.version));
         }
     }
     for app in &next.apps {
@@ -86,6 +79,29 @@ pub fn check(
         }
     }
     found
+}
+
+/// Whether `next` or the catalog before it has the blocked version with this very hash.
+pub fn confirmed(previous: Option<&Catalog>, next: &Catalog, b: &Blocked) -> bool {
+    let both = [Some(next), previous].into_iter().flatten();
+    both.filter_map(|c| c.release(&b.id, &b.version))
+        .any(|r| (&r.version, &r.code_hash) == (&b.version, &b.code_hash))
+}
+
+/// Why there cannot be a new block with a hash that is not [`confirmed`]. `None` is for an app that was
+/// retired in an earlier catalog: its versions are in no catalog any more, so nothing can confirm it.
+pub fn unconfirmed(previous: Option<&Catalog>, next: &Catalog, b: &Blocked) -> Option<String> {
+    let mut both = [Some(next), previous].into_iter().flatten();
+    let listed = both.clone().any(|c| c.release(&b.id, &b.version).is_some());
+    if listed || !previous.is_some_and(|p| p.is_retired(&b.id)) {
+        let text = "neither this nor the previous catalog has this version with this codeHash";
+        return Some(text.into());
+    }
+    let (app, release) = both.find_map(|c| c.with_hash(&b.code_hash))?;
+    Some(format!(
+        "its codeHash is that of {} {}",
+        app.id, release.version
+    ))
 }
 
 fn check_app(old: Option<&Listed>, app: &Listed, number: u32) -> Vec<String> {
@@ -328,6 +344,46 @@ mod tests {
         assert_eq!(check(Previous::None, &first, &files(&first)), []);
         first.blocked.push(blocked("C", "1.0"));
         assert_eq!(check(Previous::None, &first, &files(&first)).len(), 1);
+    }
+
+    #[test]
+    fn a_new_block_of_an_app_that_was_retired_before() {
+        let mut first = catalog(1);
+        retire(&mut first, "B");
+        first.blocked.push(blocked("B", "1.0"));
+        let after = |change: &dyn Fn(&mut Catalog)| {
+            let mut next = first.clone();
+            (next.number, next.created) = (2, catalog(2).created);
+            change(&mut next);
+            assert_eq!(next.check(), [], "the catalog itself is fine");
+            check(Previous::Catalog(&first), &next, &files(&next))
+        };
+        let new = |id: &str, version: &str, hash: &str| Blocked {
+            code_hash: hash.repeat(32),
+            ..blocked(id, version)
+        };
+        assert_eq!(after(&|c| c.blocked.push(new("B", "1.1", "ee"))), []);
+        for (b, says) in [
+            (new("B", "1.1", "cd"), "its codeHash is that of A 1.0"),
+            // The app of this id was never there, or only its retirement is new.
+            (new("C", "1.0", "ee"), "neither this nor the previous"),
+            (new("A", "1.1", "ee"), "neither this nor the previous"),
+        ] {
+            let found = after(&|c| {
+                c.blocked.push(b.clone());
+                c.blocked.sort_by(|a, b| a.id.cmp(&b.id));
+            });
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!(found[0].text.contains(says), "{found:?}");
+        }
+        let found = after(&|c| {
+            retire(c, "C");
+            c.blocked.push(new("C", "1.0", "ee"));
+        });
+        assert!(found[0].text.contains("neither this nor the previous"));
+        // A block that was there keeps its hash.
+        let found = after(&|c| c.blocked[0] = new("B", "1.0", "ee"));
+        assert!(found[0].text.contains("is gone or was changed"));
     }
 
     #[test]

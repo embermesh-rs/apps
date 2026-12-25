@@ -19,12 +19,12 @@ const USAGE: &str = "\
 ember-sign: checks a release of the EmberMesh app store and signs its catalog.
 The formats are in docs/format.md.
 
-  ember-sign DIST --previous DIR|none --pubkey HEX --commit SHA --key-stdin
+  ember-sign DIST --previous DIR|none [--previous-pubkey HEX] --pubkey HEX --commit SHA --key-stdin
 
 DIST is the folder that `ember-app pack` wrote. --previous is a folder with the last catalog.json and
-catalog.json.sig. --commit is the commit the catalog must be made from. The key, 64 hex digits, is read
-from standard input after all checks. Exit code 1: a rule or a signature failed. 2: usage, I/O or an
-internal error.
+catalog.json.sig. --previous-pubkey is its key when it is not --pubkey, because the key was replaced.
+--commit is the commit the catalog must be made from. The key, 64 hex digits, is read from standard
+input after all checks. Exit code 1: a rule or a signature failed. 2: usage, I/O or an internal error.
 ";
 
 /// What to sign.
@@ -41,12 +41,12 @@ fn parse(args: &[String]) -> Result<Option<Job>, String> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         return Ok(None);
     }
-    let valued = ["--previous", "--pubkey", "--commit"];
+    let valued = ["--previous", "--previous-pubkey", "--pubkey", "--commit"];
     let mut a = Args::new(args, &valued, &["--key-stdin"])?;
     a.need("--key-stdin")?;
     let job = Job {
         dist: a.word("DIST")?.into(),
-        previous: a.need("--previous")?.into(),
+        previous: a.need_previous()?,
         pubkey: a.need("--pubkey")?,
         commit: a.need("--commit")?,
     };
@@ -59,7 +59,7 @@ fn parse(args: &[String]) -> Result<Option<Job>, String> {
 
 fn sign(job: &Job) -> Result<(), Error> {
     let public = key::public(&job.pubkey).map_err(|e| Error::Failed(format!("--pubkey: {e}")))?;
-    let last = dist::last(&job.previous, &public)?;
+    let last = dist::last(&job.previous, || Ok(public))?;
     let last = last.as_ref().map_or(Previous::None, Previous::Catalog);
     // These bytes are what is checked and what is signed.
     let bytes = dist::catalog_bytes(&job.dist)?;
@@ -128,7 +128,10 @@ mod tests {
         let good = format!("d --key-stdin --previous p --pubkey 00 --commit {commit}");
         let job = Job {
             dist: "d".into(),
-            previous: Before::In("p".into()),
+            previous: Before::In {
+                dir: "p".into(),
+                pubkey: None,
+            },
             pubkey: "00".into(),
             commit: commit.clone(),
         };
@@ -150,5 +153,13 @@ mod tests {
             assert_ne!(line, good);
             assert!(read(&line).is_err(), "{line}");
         }
+        let before = |line: String| read(&line).map(|job| job.unwrap().previous);
+        let replaced = Before::In {
+            dir: "p".into(),
+            pubkey: Some("11".into()),
+        };
+        assert_eq!(before(format!("{good} --previous-pubkey 11")), Ok(replaced));
+        let none = good.replace("--previous p", "--previous none");
+        assert!(before(format!("{none} --previous-pubkey 11")).is_err());
     }
 }

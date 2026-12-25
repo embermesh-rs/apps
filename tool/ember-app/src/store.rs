@@ -35,11 +35,16 @@ pub struct StoreFile {
     pub screenshots: Vec<String>,
 }
 
+/// The text of a store file. An editor on Windows ends lines with CR LF, which counts as a line feed.
+pub(crate) fn text_of(bytes: &[u8]) -> Option<String> {
+    Some(str::from_utf8(bytes).ok()?.replace("\r\n", "\n"))
+}
+
 /// Reads TOML; the error has the place but not the line itself.
 fn parse<T: serde::de::DeserializeOwned>(path: &str, bytes: &[u8]) -> Result<T, Vec<Finding>> {
     let bad = |why: String| vec![Finding::new("E_TOML", path, why)];
-    let s = str::from_utf8(bytes).map_err(|_| bad("the file is not UTF-8".into()))?;
-    toml::from_str(s).map_err(|e: toml::de::Error| {
+    let s = text_of(bytes).ok_or_else(|| bad("the file is not UTF-8".into()))?;
+    toml::from_str(&s).map_err(|e: toml::de::Error| {
         let line = e
             .span()
             .and_then(|at| s.get(..at.start))
@@ -180,7 +185,7 @@ pub struct Block {
     pub version: String,
     /// Why, for the user.
     pub reason: String,
-    /// The version's hash, when the last catalog does not have it.
+    /// The version's hash. It is needed when an earlier catalog has retired the app already.
     pub code_hash: Option<String>,
 }
 
@@ -275,6 +280,10 @@ screenshots = ["wait 500", "shot 1", "right 2", "shot 2"]
         let f = StoreFile::parse("apps/T.toml", GOOD.as_bytes()).unwrap();
         assert_eq!((f.shots(), f.steps().len()), (2, 5));
         assert_eq!(f.description, "Two\nlines.");
+        let crlf = GOOD.replace('\n', "\r\n");
+        assert_eq!(StoreFile::parse("x", crlf.as_bytes()), Ok(f));
+        assert!(bad("Two\n", "Two\\r\n").contains("U+000D"));
+        assert!(bad("A test.", "A   test.").contains("spaces in a row"));
     }
 
     #[test]

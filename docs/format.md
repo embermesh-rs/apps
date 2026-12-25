@@ -31,8 +31,11 @@ top of them:
   extension is 1 to 3 characters `A-Z`, `0-9`, `_`, `-`. Assets have at most 1,048,576 bytes together.
 - `LICENSE` is required: UTF-8, not empty. It goes into the package as an asset.
 - `version` is `major.minor` or `major.minor.patch`: each a number from 0 to 9999 without leading
-  zeros. Versions are compared as numbers; a missing patch is 0.
+  zeros, and at most 12 characters in all, as the handheld allows. Versions are compared as numbers; a
+  missing patch is 0.
 - Two apps may not have the same name, ignoring case.
+- An id or the base of a file name is not one that Windows reserves: `CON`, `PRN`, `AUX`, `NUL`, `COM1` to
+  `COM9`, `LPT1` to `LPT9`.
 
 ## Store file `apps/<ID>.toml`
 
@@ -62,7 +65,8 @@ screenshots = ["wait 500", "shot 1", "right 2", "wait 1000", "shot 2"]
 | `screenshots` | 1 to 100 steps of the simulator (`em_ui::sim_app::device::Step::parse`), each at most 100 bytes; `wait` at most 60000; 1 to 3 shots, named `1`, `2`, `3` in order |
 
 Text is plain, never markup. Refused: control characters (except a line feed in `description`) and
-U+200B to 200F, U+2028 to 202E, U+2060 to 206F and U+FEFF. The app's name comes from `APP.CFG`.
+U+200B to 200F, U+2028 to 202E, U+2060 to 206F and U+FEFF, and more than two spaces in a row. A CRLF
+line end counts as a line feed. The app's name comes from `APP.CFG`.
 
 ## `store.toml`
 
@@ -73,6 +77,7 @@ maintainers = ["owner-login"]
 id = "SNAKE"
 version = "1.0"
 reason = "Shows a false PIN page."   # 1 to 200 characters, one line
+# code_hash = "<64 hex>"             # only to block a version of an app that is already retired
 
 [[retired]]
 id = "OLDAPP"
@@ -165,7 +170,9 @@ One function checks these rules when a catalog is packed, signed and verified:
 - Every earlier app is still in `apps` or is now in `retired`. Earlier retired ids stay. No id is in both.
 - Earlier entries of `versions` are unchanged. At most one is added to an app, and it is higher.
 - Every earlier entry of `blocked` stays, with the same id, version and `codeHash`; its reason may change. A
-  new entry's `codeHash` is that of the version in `versions` of this or the previous catalog.
+  new entry's `codeHash` is that of the version in `versions` of this or the previous catalog. For an app
+  that the previous catalog lists as retired it comes from `code_hash`, and the summary says that no
+  catalog confirmed it.
 - Every new package is opened and read strictly. Its id, name, version, api, permissions, memory and code
   hash are those of its entry in the catalog.
 - Every file of this release is there with the right size and hash, and nothing else is. A file of an
@@ -181,15 +188,16 @@ Lua, so the signing key meets as little code as possible. Both share one library
 Run from the root of the repository. Exit 0: fine, warnings included. 1: a rule or a signature failed;
 all findings are on standard error as `error[E_...] path: text`. 2: usage, I/O or an internal error.
 `--previous` takes a directory with a catalog and its signature, checked against `keys/catalog.pub`
-(`ember-sign` and `verify`: against `--pubkey`), or the word `none`.
+(`ember-sign` and `verify`: against `--pubkey`), or the word `none`. When the signing key was replaced,
+`--previous-pubkey HEX` names the key of the previous catalog, for every command that takes `--previous`.
 
 | `ember-app` | What it does |
 |---|---|
 | `check [ID]... --previous D\|none [--summary FILE]` | All rules above. A changed package needs a version above the newest published one. New permissions are reported as a notice |
 | `owners --base DIR --actor LOGIN` | Compares with a checkout of the base commit. Exit 1 unless the actor is in the base's `owners` of every changed app, or is a maintainer in the base. A new app needs the actor in its own `owners`. Changes outside `apps/` need a maintainer |
 | `run ID OUT [STEP]...` | Plays one app; without steps, its screenshot steps |
-| `shots OUT --previous D\|none` | Renders the screenshots as `<ID>-<k>.png`, only of apps whose package, `screenshots` or `handhelds` differ from the previous catalog or whose screenshots it lacks. So a published app that fails cannot hold up a block of another. Fails when an app ends with an error or a shot is missing |
-| `pack OUT --shots D --previous D\|none --commit SHA --created TIME [--summary FILE]` | Runs `check` and writes the files of the release. An app without new pictures keeps its previous references. Standard output is exactly `number=N` and `changed=true\|false`. Never runs Lua |
+| `shots OUT --previous D\|none` | Renders the screenshots as `<ID>-<k>.png`, only of apps whose package, `screenshots` or `handhelds` differ from the previous catalog or whose screenshots it lacks. So a published app that fails cannot hold up a block of another. Names each app before it starts it. Fails when an app ends with an error or a shot is missing. An app that ignores its stop aborts the program |
+| `pack OUT --shots D --previous D\|none --commit SHA --created TIME [--summary FILE]` | Runs `check` and writes the files of the release. An app without new pictures keeps its previous references. Standard output is exactly `number=N` and `changed=true\|false`. It is `true` when the key was replaced, even if nothing else is new. Gives a notice when the catalog is above 768 KiB. Never runs Lua |
 | `verify DIST --pubkey HEX [--previous D]` | Checks the signature, the schema, and the files of this release |
 
 `ember-sign DIST --previous D|none --pubkey HEX --commit SHA --key-stdin` checks the files and the

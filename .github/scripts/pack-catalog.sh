@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Packs the next catalog into dist/ and shows the owner what is in it. Runs no Lua.
 #
-#   GITHUB_SHA=... GITHUB_STEP_SUMMARY=... pack-catalog.sh <ember-app> <shots dir> <previous dir|none> <previous number> >> "$GITHUB_OUTPUT"
+#   GITHUB_SHA=... GITHUB_STEP_SUMMARY=... [PREVIOUS_PUBKEY=...] pack-catalog.sh <ember-app> <shots dir> <previous dir|none> <previous number> >> "$GITHUB_OUTPUT"
 #       (from the root of a checkout)
 #
 # Prints changed=true|false and, when true, number=<n>, catalog-sha256=<hash> and files, the list
@@ -22,7 +22,8 @@ work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 touch "$work/summary.md"
 result=0
-"$app" pack dist --shots "$shots" --previous "$previous" --commit "${GITHUB_SHA:?}" \
+"$app" pack dist --shots "$shots" --previous "$previous" \
+  ${PREVIOUS_PUBKEY:+--previous-pubkey "$PREVIOUS_PUBKEY"} --commit "${GITHUB_SHA:?}" \
   --created "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --summary "$work/summary.md" > "$work/output" || result=$?
 # Also after an error: the summary then says what is wrong.
 cat "$work/summary.md" >> "${GITHUB_STEP_SUMMARY:?}"

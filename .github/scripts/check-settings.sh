@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Whether this run may publish, before anything is built and before anyone is asked to approve.
 #
-#   GH_TOKEN=... EM_APPS_PUBKEY=... PUBLISH_MODE=first|later check-settings.sh >> "$GITHUB_OUTPUT"
+#   GH_TOKEN=... EM_APPS_PUBKEY=... PUBLISH_MODE=first|later [PREVIOUS_PUBKEY=...] check-settings.sh >> "$GITHUB_OUTPUT"
 #       (from the root of a checkout; also uses GITHUB_REPOSITORY and GITHUB_REF)
 #
 # Prints go=true and pubkey=<the checked public key>, or go=false when there is no first catalog yet
@@ -19,6 +19,10 @@ fail() {
 }
 
 [ "${GITHUB_REF:?}" = refs/heads/main ] || fail "catalogs are published from main only, not from $GITHUB_REF"
+
+# Given by hand after a replaced key, and passed on to ember-app and ember-sign.
+[ -z "${PREVIOUS_PUBKEY-}" ] || [[ "$PREVIOUS_PUBKEY" =~ ^[0-9a-f]{64}$ ]] \
+  || fail "the input previous_pubkey is not 64 lowercase hex digits"
 
 # A push may come before the first catalog; that is no error.
 [ "$mode" = first ] || mode=any
@@ -44,9 +48,15 @@ environment="$(gh api "repos/$repo/environments/catalog")" \
   || fail "the environment \"catalog\" could not be read: make it, with the owner as required reviewer"
 jq -e '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]?] | length > 0' \
   <<< "$environment" > /dev/null || fail "the environment \"catalog\" has no required reviewer: nobody would be asked before signing"
-jq -e '.deployment_branch_policy != null' <<< "$environment" > /dev/null \
-  || fail "the environment \"catalog\" is open to every branch: allow only main"
-jq -e '.can_admins_bypass != true' <<< "$environment" > /dev/null \
-  || fail "administrators can bypass the rules of the environment \"catalog\": turn that off"
+jq -e '.deployment_branch_policy.custom_branch_policies == true and .deployment_branch_policy.protected_branches == false' \
+  <<< "$environment" > /dev/null \
+  || fail "the environment \"catalog\" must allow only main: choose \"Selected branches and tags\" and add one branch rule, main"
+jq -e '.can_admins_bypass == false' <<< "$environment" > /dev/null \
+  || fail "administrators can bypass the rules of the environment \"catalog\": turn that off. (If GitHub gave no can_admins_bypass, the read token of this workflow cannot see it, and nothing is published)"
+policies="$(gh api "repos/$repo/environments/catalog/deployment-branch-policies")" \
+  || fail "the branch rules of the environment \"catalog\" could not be read: the read token of this workflow (contents and actions) may not be allowed to see them"
+jq -e '.total_count == 1 and (.branch_policies | length) == 1
+  and .branch_policies[0].name == "main" and .branch_policies[0].type == "branch"' <<< "$policies" > /dev/null \
+  || fail "the environment \"catalog\" must have exactly one branch rule, for the branch main. (If GitHub gave no names or types, the read token of this workflow cannot see them)"
 
 printf 'go=true\npubkey=%s\n' "$key"
