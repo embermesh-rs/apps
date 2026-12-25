@@ -2,8 +2,9 @@
 
 Lua apps for EmberMesh handhelds. The first handheld is the LilyGo T-Deck.
 
-**Status:** no catalog is published yet, and `appstore.embermesh.dev` is planned, not live. Until
-then, copy a folder from [`apps/`](apps) into `APPS` on the T-Deck's memory card.
+**Status:** the signed catalog is published in the
+[releases](https://github.com/embermesh-rs/apps/releases/latest). `appstore.embermesh.dev` is planned, not
+live. Until then, copy a folder from [`apps/`](apps) into `APPS` on the T-Deck's memory card.
 
 ## Use an app
 
@@ -30,8 +31,8 @@ It is not a security audit.
 - An app that may read messages and offer messages can hide something it read in a message it offers.
 - The approval on the T-Deck covers `APP.CFG` and the `.LUA` files. It does not cover pictures and
   other data files.
-- A signed catalog, once there is one, says that the files are the ones this repository published. It
-  does not say that they are safe.
+- The signed catalog says that the files are the ones this repository published. It does not say that they
+  are safe.
 
 The full list is in
 [What an app can never do](https://github.com/embermesh-rs/embermesh/blob/dev/docs/guides/lua-apps.md#what-an-app-can-never-do).
@@ -114,24 +115,40 @@ tool/target/release/ember-app run HELLO out/HELLO click click click "shot three"
 
 ### 5. Render the store pictures
 
+First get the newest catalog and the commit it was made from. This step and the next compare with them:
+
 ```sh
-tool/target/release/ember-app shots shots --previous none
+git fetch https://github.com/embermesh-rs/apps main
+rm -rf out/previous && mkdir -p out/previous
+latest=$(curl -fsSL -o /dev/null -w '%{url_effective}' \
+  https://github.com/embermesh-rs/apps/releases/latest)
+for file in catalog.json catalog.json.sig; do
+  curl -fsSL -o "out/previous/$file" \
+    "https://github.com/embermesh-rs/apps/releases/download/${latest##*/}/$file"
+done
 ```
 
-This writes the pictures of all apps to `shots/`, yours as `HELLO-1.png` and `HELLO-2.png`. Look at
-them. Do not commit them.
+If a download fails, run all of it again. Then render:
+
+```sh
+tool/target/release/ember-app shots shots --previous out/previous
+```
+
+This writes pictures to `shots/`, yours as `HELLO-1.png` and `HELLO-2.png`. Look at them. Do not commit
+them. An app gets new pictures if it is new or if its files, `handhelds` or `screenshots` changed. A
+change to its texts alone gives none.
 
 ### 6. Check
 
 ```sh
-tool/target/release/ember-app check --previous none
+tool/target/release/ember-app check --previous out/previous
 ```
 
 Exit code 0 means that all rules pass. Each error is one line that starts with `error[E_...]`.
 
-`--previous none` is right while no catalog is published. After that, put `catalog.json` and
-`catalog.json.sig` of the newest `catalog-<n>` release in a folder, and give that folder instead. The
-tool then also checks your versions against the published ones.
+`E_SIGNATURE` can mean that the catalog's key was just replaced and no catalog is signed with the new key
+yet. Until there is one, give the old key to `shots` and `check` with `--previous-pubkey`. It is in the
+history of `keys/catalog.pub`.
 
 ### 7. Open a pull request
 
@@ -159,7 +176,7 @@ Merging does not publish. A maintainer approves each catalog separately.
 1. Change the files.
 2. Raise `version` in `APP.CFG` if anything in `apps/<ID>/` changed, a data file or `LICENSE`
    included. A change to `apps/<ID>.toml` alone needs no new version.
-3. Run, render and check as above, and open a pull request.
+3. Run, render and check as above, with the newest catalog, and open a pull request.
 
 Only the app's owners or a maintainer may change it. A new permission is pointed out to the
 maintainer. On the T-Deck, a change to `APP.CFG` or a `.LUA` file makes the app ask to be allowed
