@@ -16,19 +16,17 @@ Do the steps in this order. The first catalog comes last.
 
 ### 1. Make the signing key
 
-Use a trusted Linux machine with the `embermesh` repository and `ember-meshcore` beside it, as in
-[building.md](https://github.com/embermesh-rs/embermesh/blob/dev/docs/building.md). In `embermesh`:
+Use a trusted Linux machine with a checkout of this repository:
 
 ```sh
-cargo xtask ota-keygen ~/em-apps-key
-mv ~/em-apps-key/em-ota-signing-key.hex ~/em-apps-key/em-apps-catalog-key.hex
+(cd tool && cargo build --release --locked -p ember-sign)
+tool/target/release/ember-keygen ~/em-apps-key
 ```
 
-The file holds the private key as 64 hex digits (mode 600, in a directory of mode 700). The directory
-must be outside any Git work tree. Note the `public key:` line that the command prints.
-
-> **Do not run the `gh` commands that `ota-keygen` prints.** They are for the firmware's OTA key. Run
-> from `embermesh`, they would replace the OTA variable and secret of that repository.
+This writes the private key to `~/em-apps-key/em-apps-catalog-key.hex` as 64 hex digits (mode 600, in a
+directory of mode 700). The directory must be outside any Git work tree, and an existing key is never
+overwritten. The program prints the public key and the commands of steps 2 to 4 with it filled in. Do
+the steps in order: the secret needs the environment of step 4.
 
 This must be a new key, used only for the catalog. Never use the OTA key or the manifest key, and
 never use it as a node's identity. See
@@ -37,10 +35,11 @@ those keys.
 
 Make an offline backup of the file now. A lost key cannot be replaced easily (see
 [below](#lost-or-stolen-key)). Never print it, commit it or paste it anywhere.
+Once the secret is set (step 4) and you have read the backup back, delete the file on this machine.
 
 ### 2. Commit the public key
 
-In this repository, put the public key in `keys/catalog.pub`: 64 lowercase hex digits and one line
+In the root of this repository, put the public key in `keys/catalog.pub`: 64 lowercase hex digits and one line
 feed.
 
 ```sh
@@ -255,8 +254,8 @@ key is replaced.
 **Replacing the key.** Before the first catalog, repeat setup steps 1 to 4. After it:
 
 1. Reject waiting runs. Note the old public key from `keys/catalog.pub`.
-2. Make the new key (setup step 1). Replace the variable `EM_APPS_PUBKEY` and the secret
-   `EM_APPS_SIGNING_KEY`.
+2. Make the new key (setup step 1) in another directory. Replace the variable `EM_APPS_PUBKEY` and
+   the secret `EM_APPS_SIGNING_KEY`.
 3. Commit the new `keys/catalog.pub` in a pull request and merge it. The run that the merge starts
    fails with `E_SIGNATURE`, because the last catalog has the old signature.
 4. Actions, Publish, Run workflow, without **first**, and with the old public key as

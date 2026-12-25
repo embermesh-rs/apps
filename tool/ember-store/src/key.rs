@@ -47,8 +47,7 @@ pub fn verify(key: &VerifyingKey, catalog: &[u8], sig: &[u8]) -> Result<(), Erro
         .map_err(|_| bad("the signature does not match the catalog and the public key"))
 }
 
-/// Reads a seed of 64 hex digits, as `cargo xtask ota-keygen` writes it. No error shows what was
-/// read.
+/// Reads a seed of 64 hex digits, as `ember-keygen` writes it. No error shows what was read.
 ///
 /// # Errors
 ///
@@ -64,6 +63,31 @@ pub fn read_seed(from: impl Read) -> Result<SigningKey, String> {
     let seed = seed.and_then(from_hex_lower::<32>).map(Zeroizing::new);
     let seed = seed.ok_or("standard input does not hold a signing key (64 hex digits)")?;
     Ok(SigningKey::from_bytes(&seed))
+}
+
+/// Makes a new seed from the next 32 bytes of `random`: the text of its file, 64 lowercase hex digits
+/// and a line feed. Every buffer it was in is wiped after use.
+///
+/// # Errors
+///
+/// `random` cannot be read, ends early, or gives only zeros.
+pub fn new_seed(mut random: impl Read) -> Result<Zeroizing<String>, String> {
+    let mut seed = Zeroizing::new([0; 32]);
+    random
+        .read_exact(&mut *seed)
+        .map_err(|e| format!("cannot read random bytes: {e}"))?;
+    if *seed == [0; 32] {
+        return Err("the random bytes are all zero".into());
+    }
+    // There is room for all of it, so growing never leaves a copy behind in a smaller buffer.
+    let mut text = Zeroizing::new(String::with_capacity(2 * seed.len() + 1));
+    for byte in seed.iter() {
+        for digit in [byte >> 4, byte & 0xf] {
+            text.push(char::from(b"0123456789abcdef"[usize::from(digit)]));
+        }
+    }
+    text.push('\n');
+    Ok(text)
 }
 
 /// The text of the signature file for `catalog`.
@@ -122,6 +146,17 @@ mod tests {
         assert!(public(&format!("{text}\n")).is_err());
         // The neutral element would accept signatures nobody made.
         assert!(public(&format!("01{}", "0".repeat(62))).is_err());
+    }
+
+    #[test]
+    fn new_seeds() {
+        let bytes: [u8; 33] = std::array::from_fn(|i| i as u8 * 7);
+        let text = new_seed(&bytes[..]).unwrap();
+        assert_eq!(*text, format!("{}\n", hex(&bytes[..32])));
+        let seed = read_seed(text.as_bytes()).unwrap();
+        assert_eq!(seed.as_bytes()[..], bytes[..32]);
+        assert!(new_seed(&bytes[..31]).is_err(), "too few bytes");
+        assert!(new_seed(&[0; 32][..]).is_err(), "only zeros");
     }
 
     #[test]

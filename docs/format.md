@@ -205,6 +205,9 @@ also checks that it is the key in `keys/catalog.pub` at the commit of that catal
 succession, and that the catalog names that commit. Then it signs and verifies. It refuses a seed that
 does not belong to `--pubkey`.
 
+`ember-keygen DIR`, in the same package, makes the signing key once: a new file in a private folder
+outside any Git work tree. It prints the public key and the setup commands, never the private key.
+
 The summary is what the owner reads before a catalog is signed. It lists every difference from the
 previous catalog: apps, versions, permissions, blocks, retirements, changed text and changed owners, and
 the hashes of the new files. Facts from the tool come first. Text from the repository is escaped and set
