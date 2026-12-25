@@ -1,0 +1,75 @@
+//! What the store files said when the last catalog was made. The catalog holds neither the owners nor
+//! the steps of the screenshots, but it names its commit, and the Git history has them there.
+
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use ember_store::catalog::Catalog;
+use serde::Deserialize;
+
+use crate::store::STORE_FILE_MAX;
+
+/// The part of an older store file that no catalog holds. The rules may have been others then, so it
+/// is only compared and shown.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct Past {
+    /// The owners.
+    pub owners: Vec<String>,
+    /// The steps of the screenshots.
+    pub screenshots: Vec<String>,
+}
+
+/// The last catalog, and what the store files said at its commit.
+#[derive(Clone, Debug, Default)]
+pub struct Last {
+    /// The catalog; `None` before the first.
+    pub catalog: Option<Catalog>,
+    /// By app. An app is missing when its file could not be read.
+    pub pages: BTreeMap<String, Past>,
+}
+
+impl Last {
+    /// Looks into the Git history at `root` for the apps of `catalog`, whose signature was checked.
+    pub fn read(root: &Path, catalog: Option<Catalog>) -> Self {
+        let mut pages = BTreeMap::new();
+        if let Some(c) = &catalog {
+            let each = c.apps.iter();
+            pages.extend(each.filter_map(|a| Some((a.id.clone(), past(root, &c.commit, &a.id)?))));
+        }
+        Self { catalog, pages }
+    }
+
+    /// The ids in `apps` that the catalog has, but whose store file of that time is not known.
+    pub fn unknown<'a>(&self, apps: impl Iterator<Item = &'a String>) -> Vec<&'a str> {
+        let listed = |id: &str| self.catalog.as_ref().is_some_and(|c| c.app(id).is_some());
+        apps.map(String::as_str)
+            .filter(|id| listed(id) && !self.pages.contains_key(*id))
+            .collect()
+    }
+}
+
+/// The store file of the app `id` at `commit`. `None` when Git, the commit or a good file is missing.
+/// Both names have a fixed form, so neither can be an option. Nothing is fetched or written.
+fn past(root: &Path, commit: &str, id: &str) -> Option<Past> {
+    let mut git = Command::new("git")
+        .args(["cat-file", "blob", &format!("{commit}:./apps/{id}.toml")])
+        .current_dir(root)
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut bytes = Vec::new();
+    // The end of the pipe is closed after this, so Git ends too when it has more to say.
+    let read = git
+        .stdout
+        .take()
+        .map(|out| out.take(STORE_FILE_MAX as u64 + 1).read_to_end(&mut bytes));
+    let done = git.wait().ok()?;
+    read?.ok()?;
+    let whole = done.success() && bytes.len() <= STORE_FILE_MAX;
+    toml::from_str(str::from_utf8(&bytes).ok().filter(|_| whole)?).ok()
+}

@@ -1,0 +1,26 @@
+author = "EmberMesh"
+owners = ["zevaryx"]
+summary = "Steer the snake, eat the red squares and do not bite yourself."
+description = """
+The classic game on the whole screen. Steer with the trackball or with W, A, S and D. Every red square makes the snake longer and gives a point.
+
+There are no walls: a snake that leaves the field on one side comes back on the other. The game ends when it bites itself. A click or Enter starts again.
+
+The best score is kept on the memory card."""
+category = "games"
+license = "MIT"
+handhelds = ["lilygo-tdeck"]
+# The simulator puts the food in the same places every time. These turns eat it, then bite.
+screenshots = [
+  "wait 170", "down", "wait 50", "left", "wait 1250", "down",
+  "wait 800", "right", "wait 2600", "up", "wait 950", "left",
+  "wait 50", "down", "wait 200", "right", "wait 50", "up",
+  "wait 350", "left", "wait 2300", "up", "wait 650", "right",
+  "wait 50", "down", "wait 200", "left", "wait 50", "up",
+  "wait 350", "left", "wait 1550", "down", "wait 500", "left",
+  "wait 4550", "up", "wait 200", "left", "wait 4550", "down",
+  "wait 350", "right", "wait 4400", "down", "wait 350", "shot 1", "wait 850", "left",
+  "wait 50", "up", "wait 200", "right", "wait 50", "down",
+  "wait 300", "left", "wait 50", "up", "wait 50",
+  "right", "wait 50", "wait 1000", "shot 2",
+]

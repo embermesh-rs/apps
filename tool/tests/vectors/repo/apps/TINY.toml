@@ -1,0 +1,10 @@
+author = "Zoë \"Z\" Test"
+owners = ["test-owner"]
+summary = "A tiny test app."
+description = """
+Two lines,
+and a \\ in them."""
+category = "other"
+license = "MIT"
+handhelds = ["lilygo-tdeck"]
+screenshots = ["wait 100", "shot 1"]

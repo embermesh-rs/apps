@@ -1,0 +1,19 @@
+author = "EmberMesh"
+owners = ["zevaryx"]
+summary = "Answer a message with a text you have used before."
+description = """
+Shows the chats somebody has written in lately. Choose one, then choose a ready-made answer or write a new one. The texts you used last come first the next time.
+
+The app cannot send anything by itself: the device shows every message first, and it goes out only when you press Send.
+
+It asks to read your messages, to show the chats and their last messages, and to propose messages for you to send."""
+category = "messages"
+license = "MIT"
+handhelds = ["lilygo-tdeck"]
+screenshots = [
+  "message #0 Is anyone near the lake tonight?",
+  "message @025806112209 Are you coming to the hut on Sunday?",
+  "wait 1000", "shot 1",
+  "click", "wait 500", "shot 2",
+  "down 2", "click", "wait 1500", "shot 3",
+]

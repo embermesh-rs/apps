@@ -1,0 +1,17 @@
+[package]
+name = "ember-sign"
+description = "Checks a release of the EmberMesh app store and signs its catalog"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ember-store.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

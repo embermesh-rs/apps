@@ -1,0 +1,400 @@
+name: Publish
+
+# Makes the next signed catalog from main and publishes it as the GitHub release catalog-<n>. The owner
+# reads the summary of the pack job and approves the sign job; nothing is signed or published before that.
+# A push that changes nothing in the catalog ends without asking. The first catalog is started by hand,
+# with "first"; until then a push ends with a notice.
+#
+# Settings it needs:
+#   - the environment `catalog`: the owner as required reviewer, only the branch main, no bypass for
+#     administrators, and in it the secret EM_APPS_SIGNING_KEY (64 hex digits);
+#   - the repository variable EM_APPS_PUBKEY, the same key as keys/catalog.pub.
+#
+# Trust boundary. Lua and third-party build code run only in jobs without a secret and with a read-only token.
+# The sign job has the key and runs no cargo, no Lua and no checkout; the publish job can write and
+# has no secret. A job could replace the artifact of another one, but not its outputs, so each
+# job gives the SHA-256 of its files as an output, and whoever downloads them checks them first
+# (.github/scripts/artifact-hashes.sh). What remains: a hostile dependency of ember-sign could steal
+# the key, and one of ember-app could alter a package before it is signed.
+#
+# No caches: code that once ran in a check could otherwise change what is published.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/**"
+      - "store.toml"
+      - "tool/**"
+      - "keys/**"
+  workflow_dispatch:
+    inputs:
+      first:
+        description: Make the first catalog (fails when there is one)
+        type: boolean
+        default: false
+
+permissions: {}
+
+# One catalog at a time, and never stop one halfway.
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  PUBLISH_MODE: ${{ inputs.first && 'first' || 'later' }}
+
+# With this name GitHub adds `pipefail`.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  start:
+    name: Settings
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # For the rules of the environment.
+      actions: read
+    outputs:
+      go: ${{ steps.settings.outputs.go }}
+      pubkey: ${{ steps.settings.outputs.pubkey }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The key, the environment and the last catalog
+        id: settings
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EM_APPS_PUBKEY: ${{ vars.EM_APPS_PUBKEY }}
+        run: .github/scripts/check-settings.sh >> "$GITHUB_OUTPUT"
+      # The sign job needs it, and it is better to know before the approval.
+      - name: This runner can run a program without a network
+        run: .github/scripts/offline.sh true
+
+  # The scripts for the jobs without a checkout, from a job that runs no build.
+  scripts:
+    name: Scripts for sign and publish
+    needs: start
+    if: ${{ needs.start.outputs.go == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.sha256.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Collect the scripts and their SHA-256
+        id: sha256
+        run: |
+          mkdir release-scripts
+          cp .github/scripts/{artifact-hashes,previous-catalog,check-commit,offline,sign-catalog,publish-catalog}.sh release-scripts/
+          .github/scripts/artifact-hashes.sh list sha256 release-scripts/* >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-scripts
+          path: release-scripts/
+          if-no-files-found: error
+          # As long as GitHub waits for an approval. The same for the other files that sign needs.
+          retention-days: 30
+
+  tool:
+    name: Build ember-app
+    needs: start
+    if: ${{ needs.start.outputs.go == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.sha256.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - name: Build ember-app
+        working-directory: tool
+        run: cargo build --locked --release -p ember-app
+      - name: SHA-256 of ember-app
+        id: sha256
+        run: .github/scripts/artifact-hashes.sh list sha256 tool/target/release/ember-app >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ember-app
+          path: tool/target/release/ember-app
+          if-no-files-found: error
+          retention-days: 7
+
+  # Apart from ember-app, so that no build code of the simulator comes near the program that gets the key.
+  signer:
+    name: Build ember-sign
+    needs: start
+    if: ${{ needs.start.outputs.go == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.sha256.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - name: Build ember-sign
+        working-directory: tool
+        run: cargo build --locked --release -p ember-sign
+      - name: SHA-256 of ember-sign
+        id: sha256
+        run: .github/scripts/artifact-hashes.sh list sha256 tool/target/release/ember-sign >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ember-sign
+          path: tool/target/release/ember-sign
+          if-no-files-found: error
+          retention-days: 30
+
+  # The only job here that runs the apps' Lua. What leaves it is pictures, which pack treats as data.
+  shots:
+    name: Render the screenshots
+    needs: tool
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      # Empty when no app needs new pictures.
+      sha256: ${{ steps.sha256.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # ember-app compares owners and screenshot steps with the commit of the previous catalog.
+          fetch-depth: 0
+          persist-credentials: false
+      # Everything that needs a token, before any Lua runs.
+      - name: Fetch the previous catalog and ember-app
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          .github/scripts/previous-catalog.sh "$RUNNER_TEMP/previous" "$PUBLISH_MODE" >> "$GITHUB_OUTPUT"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name ember-app --dir "$RUNNER_TEMP/bin"
+      - name: ember-app is the one that was built
+        env:
+          TOOL_SHA256: ${{ needs.tool.outputs.sha256 }}
+        run: |
+          .github/scripts/artifact-hashes.sh check "$RUNNER_TEMP/bin" <<< "$TOOL_SHA256"
+          chmod 0755 "$RUNNER_TEMP/bin/ember-app"
+      - name: Render the screenshots
+        env:
+          PREVIOUS: ${{ steps.previous.outputs.previous }}
+        run: '"$RUNNER_TEMP/bin/ember-app" shots "$RUNNER_TEMP/shots" --previous "$PREVIOUS"'
+      - name: SHA-256 of the pictures
+        id: sha256
+        run: |
+          shopt -s nullglob
+          pictures=("$RUNNER_TEMP"/shots/*)
+          if [ "${#pictures[@]}" -gt 0 ]; then
+            .github/scripts/artifact-hashes.sh list sha256 "${pictures[@]}" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ steps.sha256.outputs.sha256 != '' }}
+        with:
+          name: screenshots
+          path: ${{ runner.temp }}/shots/
+          if-no-files-found: error
+          retention-days: 7
+
+  # Makes the files of the release and the summary that the owner reads before approving.
+  pack:
+    name: Pack the catalog
+    needs: [tool, shots]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      changed: ${{ steps.pack.outputs.changed }}
+      number: ${{ steps.pack.outputs.number }}
+      # The hash at the end of the summary.
+      catalog-sha256: ${{ steps.pack.outputs.catalog-sha256 }}
+      files: ${{ steps.pack.outputs.files }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # ember-app compares owners and screenshot steps with the commit of the previous catalog.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch the previous catalog, ember-app and the pictures
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PICTURES_SHA256: ${{ needs.shots.outputs.sha256 }}
+        run: |
+          .github/scripts/previous-catalog.sh "$RUNNER_TEMP/previous" "$PUBLISH_MODE" >> "$GITHUB_OUTPUT"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name ember-app --dir "$RUNNER_TEMP/bin"
+          mkdir "$RUNNER_TEMP/shots"
+          if [ -n "$PICTURES_SHA256" ]; then
+            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name screenshots --dir "$RUNNER_TEMP/shots"
+          fi
+      # sign checks this again. Here it saves the owner from approving a run that cannot succeed.
+      - name: This is the newest commit of main, after the previous catalog
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
+        run: .github/scripts/check-commit.sh "$PREVIOUS_COMMIT"
+      - name: The files are the ones their jobs made
+        env:
+          TOOL_SHA256: ${{ needs.tool.outputs.sha256 }}
+          PICTURES_SHA256: ${{ needs.shots.outputs.sha256 }}
+        run: |
+          .github/scripts/artifact-hashes.sh check "$RUNNER_TEMP/bin" <<< "$TOOL_SHA256"
+          chmod 0755 "$RUNNER_TEMP/bin/ember-app"
+          if [ -n "$PICTURES_SHA256" ]; then
+            .github/scripts/artifact-hashes.sh check "$RUNNER_TEMP/shots" <<< "$PICTURES_SHA256"
+          fi
+      - name: Pack the catalog
+        id: pack
+        env:
+          PREVIOUS: ${{ steps.previous.outputs.previous }}
+          PREVIOUS_NUMBER: ${{ steps.previous.outputs.number }}
+        run: >-
+          .github/scripts/pack-catalog.sh "$RUNNER_TEMP/bin/ember-app" "$RUNNER_TEMP/shots"
+          "$PREVIOUS" "$PREVIOUS_NUMBER" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ steps.pack.outputs.changed == 'true' }}
+        with:
+          name: catalog-files
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
+  # Waits for the owner's approval. No checkout, no cargo, no Lua: it runs only the checked scripts and
+  # ember-sign. Skipped, without asking anyone, when nothing changed.
+  sign:
+    name: Sign the catalog
+    needs: [start, scripts, signer, pack]
+    if: ${{ needs.pack.outputs.changed == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: catalog
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      sha256: ${{ steps.sha256.outputs.sha256 }}
+    steps:
+      # Only this job can see the secrets of the environment, so this cannot be checked before the
+      # approval. The step gets "true" or "false", not the key.
+      - name: The signing key is set
+        env:
+          KEY_IS_SET: ${{ secrets.EM_APPS_SIGNING_KEY != '' }}
+        run: |
+          if [ "$KEY_IS_SET" != true ]; then
+            echo "::error::the secret EM_APPS_SIGNING_KEY is missing in the environment \"catalog\": add it, then run this job again"
+            exit 1
+          fi
+      - name: Download the scripts, ember-sign and the files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name release-scripts --dir scripts
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name ember-sign --dir signer
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name catalog-files --dir dist
+      # The scripts first, with a program of the runner: only then can one of them check the rest.
+      - name: The scripts, ember-sign and the files are the ones their jobs made
+        env:
+          SCRIPTS_SHA256: ${{ needs.scripts.outputs.sha256 }}
+          SIGNER_SHA256: ${{ needs.signer.outputs.sha256 }}
+          FILES_SHA256: ${{ needs.pack.outputs.files }}
+        run: |
+          (cd scripts && sha256sum --check --strict <<< "$SCRIPTS_SHA256")
+          bash scripts/artifact-hashes.sh check scripts <<< "$SCRIPTS_SHA256"
+          bash scripts/artifact-hashes.sh check signer <<< "$SIGNER_SHA256"
+          bash scripts/artifact-hashes.sh check dist <<< "$FILES_SHA256"
+          chmod 0755 signer/ember-sign
+      - name: Fetch the previous catalog
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/previous-catalog.sh previous "$PUBLISH_MODE" >> "$GITHUB_OUTPUT"
+      - name: This is still the newest commit of main, after the previous catalog
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
+        run: bash scripts/check-commit.sh "$PREVIOUS_COMMIT"
+      # Before the step with the key, because it may use sudo to allow it.
+      - name: This runner can run a program without a network
+        run: bash scripts/offline.sh true
+      # The only step with the key. It has no token, and ember-sign has no network.
+      - name: Sign
+        env:
+          EM_APPS_SIGNING_KEY: ${{ secrets.EM_APPS_SIGNING_KEY }}
+          EM_APPS_PUBKEY: ${{ needs.start.outputs.pubkey }}
+          CATALOG_SHA256: ${{ needs.pack.outputs.catalog-sha256 }}
+          PREVIOUS: ${{ steps.previous.outputs.previous }}
+        run: bash scripts/sign-catalog.sh signer/ember-sign dist "$PREVIOUS"
+      - name: SHA-256 of the catalog and its signature
+        id: sha256
+        run: bash scripts/artifact-hashes.sh list sha256 dist/catalog.json dist/catalog.json.sig >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: catalog-signed
+          path: |
+            dist/catalog.json
+            dist/catalog.json.sig
+          if-no-files-found: error
+          retention-days: 30
+
+  # The only job that can write to the repository. No secret, no checkout, no build.
+  publish:
+    name: Publish the release
+    needs: [scripts, pack, sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Download the scripts, the files and the signed catalog
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name release-scripts --dir scripts
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name catalog-files --dir dist
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name catalog-signed --dir signed
+      - name: The files are the ones their jobs made, and the signature is for this catalog
+        env:
+          SCRIPTS_SHA256: ${{ needs.scripts.outputs.sha256 }}
+          FILES_SHA256: ${{ needs.pack.outputs.files }}
+          SIGNED_SHA256: ${{ needs.sign.outputs.sha256 }}
+        run: |
+          (cd scripts && sha256sum --check --strict <<< "$SCRIPTS_SHA256")
+          bash scripts/artifact-hashes.sh check scripts <<< "$SCRIPTS_SHA256"
+          bash scripts/artifact-hashes.sh check dist <<< "$FILES_SHA256"
+          bash scripts/artifact-hashes.sh check signed <<< "$SIGNED_SHA256"
+          cmp dist/catalog.json signed/catalog.json
+          cp signed/catalog.json.sig dist/
+      - name: Look up the newest published catalog again
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/previous-catalog.sh previous "$PUBLISH_MODE" >> "$GITHUB_OUTPUT"
+      - name: Make the draft, compare it and publish it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ needs.pack.outputs.number }}
+          PREVIOUS_NUMBER: ${{ steps.previous.outputs.number }}
+        run: bash scripts/publish-catalog.sh dist "$NUMBER" "$PREVIOUS_NUMBER"

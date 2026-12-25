@@ -1,0 +1,3 @@
+# The files of an app are hashed, so they must be the same bytes on every system.
+apps/** -text
+tool/tests/vectors/** -text

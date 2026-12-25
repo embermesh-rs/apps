@@ -1,0 +1,40 @@
+[workspace]
+resolver = "3"
+members = ["ember-app", "ember-sign", "ember-store"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.97"
+publish = false
+
+[workspace.dependencies]
+ember-store = { path = "ember-store" }
+# The handheld's own rules, simulator and signature text format, all from one commit.
+em-appkit = { git = "https://github.com/embermesh-rs/embermesh", rev = "f559e0635cea12df203001f65f1df00c4ac432ce" }
+em-lua = { git = "https://github.com/embermesh-rs/embermesh", rev = "f559e0635cea12df203001f65f1df00c4ac432ce" }
+em-manifest = { git = "https://github.com/embermesh-rs/embermesh", rev = "f559e0635cea12df203001f65f1df00c4ac432ce" }
+em-ui = { git = "https://github.com/embermesh-rs/embermesh", rev = "f559e0635cea12df203001f65f1df00c4ac432ce", features = ["sim"] }
+# The version em-manifest uses.
+ed25519-dalek = { version = "=3.0.0", default-features = false, features = ["zeroize"] }
+png = "0.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+# The list of licences, and which of them are OSI approved.
+spdx = "0.13"
+tempfile = "3"
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+zeroize = "1.9"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = "warn"
+
+# The simulator stops an app after 10 seconds of real time, so it must not be slow in tests.
+[profile.dev.package."*"]
+opt-level = 2
