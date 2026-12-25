@@ -1,0 +1,19 @@
+[package]
+name = "ember-sign"
+description = "Checks a release of the EmberMesh app store and signs its catalog"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+# `cargo run -p ember-sign` means the signer, not ember-keygen in src/bin.
+default-run = "ember-sign"
+
+[dependencies]
+ember-store.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

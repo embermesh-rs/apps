@@ -1,0 +1,11 @@
+maintainers = ["test-owner"]
+
+[[blocked]]
+id = "TINY"
+version = "1.0"
+reason = "A test."
+code_hash = "d49d4c9d0fe6abb8087d45e441c371d6c1b6af2e2e7906568ad44736a35bc2c1"
+
+[[retired]]
+id = "GONE"
+reason = "Also a test."

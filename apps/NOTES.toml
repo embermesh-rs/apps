@@ -1,0 +1,17 @@
+author = "EmberMesh"
+owners = ["zevaryx"]
+summary = "A simple list of short notes, kept on the memory card."
+description = """
+Write down short texts, such as a shopping list or a frequency. Choose a note to change or delete it.
+
+A note has up to 64 characters, and there is room for 100 notes. They are stored on the memory card a few seconds after a change, and the app says when a note is not there yet. The app needs no permissions."""
+category = "tools"
+license = "MIT"
+handhelds = ["lilygo-tdeck"]
+screenshots = [
+  "click", "wait 500", "type Buy batteries and a new antenna", "enter", "wait 500",
+  "click", "wait 500", "type Meet Ann at the hut, Sunday 10:00", "enter", "wait 500",
+  "click", "wait 500", "type Spare key is with Bob", "enter", "wait 8000",
+  "shot 1",
+  "down 2", "click", "wait 500", "shot 2",
+]

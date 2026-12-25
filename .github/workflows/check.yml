@@ -1,0 +1,154 @@
+name: Check
+
+# Checks every pull request: the tool, all apps and their screenshots. These jobs run code from strangers, so
+# they get a read-only token, no secret and no environment. A pull request can also change these checks:
+# they are advice for the reviewer, and the Publish workflow checks everything again.
+#
+# Not `pull_request_target`: that would run a stranger's code with the rights of this repository.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+# With this name GitHub adds `pipefail`.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # The required check.
+  check:
+    name: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # ember-app compares owners and screenshot steps with the commit of the previous catalog.
+          fetch-depth: 0
+          persist-credentials: false
+      # Before anything runs Lua (the tests do too), and the only step with a token.
+      - name: Fetch the previous catalog
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/previous-catalog.sh "$RUNNER_TEMP/previous" any >> "$GITHUB_OUTPUT"
+      - name: Shellcheck on the scripts
+        run: shellcheck .github/scripts/*.sh
+      - name: Actionlint on the workflows
+        env:
+          VERSION: 1.7.12
+          SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 --output actionlint.tar.gz \
+            "https://github.com/rhysd/actionlint/releases/download/v$VERSION/actionlint_${VERSION}_linux_amd64.tar.gz"
+          sha256sum --check --strict <<< "$SHA256  actionlint.tar.gz"
+          tar -xzf actionlint.tar.gz actionlint
+          cd "$GITHUB_WORKSPACE"
+          "$RUNNER_TEMP/actionlint"
+      - name: Tests of the scripts
+        run: python3 -I .github/scripts/tests/test_scripts.py
+      # After a replaced key, the last catalog still has a signature of the key at its own commit.
+      - name: The key of the previous catalog, if it is another one
+        id: key
+        env:
+          PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
+        run: |
+          [ -n "$PREVIOUS_COMMIT" ] || exit 0
+          old="$(git show "$PREVIOUS_COMMIT:keys/catalog.pub" 2> /dev/null || true)"
+          if [[ "$old" =~ ^[0-9a-f]{64}$ ]] && [ "$old" != "$(cat keys/catalog.pub 2> /dev/null || true)" ]; then
+            echo "previous=$old" >> "$GITHUB_OUTPUT"
+          fi
+      # Only downloads, not build output.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('tool/Cargo.lock') }}
+      - name: Install the toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - name: Format of the tool
+        working-directory: tool
+        run: cargo fmt --all --check
+      - name: Clippy on the tool
+        working-directory: tool
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - name: Tests of the tool
+        working-directory: tool
+        run: cargo test --locked --workspace
+      - name: Build ember-app
+        working-directory: tool
+        run: cargo build --locked --release -p ember-app
+      - name: Check the apps
+        env:
+          PREVIOUS: ${{ steps.previous.outputs.previous }}
+          PREVIOUS_PUBKEY: ${{ steps.key.outputs.previous }}
+        run: tool/target/release/ember-app check --previous "$PREVIOUS" ${PREVIOUS_PUBKEY:+--previous-pubkey "$PREVIOUS_PUBKEY"} --summary "$GITHUB_STEP_SUMMARY"
+      - name: Render the screenshots
+        id: shots
+        env:
+          PREVIOUS: ${{ steps.previous.outputs.previous }}
+          PREVIOUS_PUBKEY: ${{ steps.key.outputs.previous }}
+        run: tool/target/release/ember-app shots "$RUNNER_TEMP/shots" --previous "$PREVIOUS" ${PREVIOUS_PUBKEY:+--previous-pubkey "$PREVIOUS_PUBKEY"}
+      # Also when an app failed: its pictures help to see why. There are none when no app changed.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() && steps.shots.outcome != 'skipped' }}
+        with:
+          name: screenshots
+          path: ${{ runner.temp }}/shots/*.png
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # Whether the author of the pull request owns the apps it changes. Not a required check: a maintainer
+  # can overrule it. The tool is built from the base commit, so the pull request cannot change the
+  # program that judges it. No cache, because a pull request can write to its own.
+  owners:
+    name: owners
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      # The merge commit, with its parents: the first is the base commit that it was merged onto.
+      # `base.sha` of the event can be older, and then others' changes would count as this author's.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: head
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Find the base commit
+        id: base
+        run: |
+          sha="$(git -C head rev-parse --verify 'HEAD^1^{commit}')"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: base
+          ref: ${{ steps.base.outputs.sha }}
+          persist-credentials: false
+      - name: Install the toolchain from the base's rust-toolchain.toml
+        working-directory: base
+        run: rustup toolchain install
+      # Outside both checkouts: the tool compares them, and build output would count as a change.
+      - name: Build ember-app from the base commit
+        working-directory: base/tool
+        run: CARGO_TARGET_DIR="$RUNNER_TEMP/target" cargo build --locked --release -p ember-app
+      - name: The author owns the changed apps
+        working-directory: head
+        env:
+          ACTOR: ${{ github.event.pull_request.user.login }}
+        run: '"$RUNNER_TEMP/target/release/ember-app" owners --base ../base --actor "$ACTOR"'
