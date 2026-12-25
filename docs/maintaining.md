@@ -77,8 +77,8 @@ gh secret set EM_APPS_SIGNING_KEY --repo embermesh-rs/apps --env catalog \
   < ~/em-apps-key/em-apps-catalog-key.hex
 ```
 
-The workflow checks that the environment has a reviewer, a branch limit and no administrator bypass.
-It does not check which branch you allowed.
+The workflow checks that the environment has a reviewer, allows only `main` and has no administrator
+bypass.
 
 ### 5. Protect `main`
 
@@ -112,7 +112,7 @@ Approve with "Review deployments", or reject.
 
 Read, in this order:
 
-1. **The bold lines.** New permissions, changed owners, blocks, retirements, characters outside ASCII
+1. **The bold lines.** A replaced key, changed maintainers, new permissions, changed owners, blocks, retirements, characters outside ASCII
    (letters that look like others), and **Not compared** (changed owners and screenshot steps could
    not be seen).
 2. **Apps, versions and text.** Every one should be a change you merged. The part "From the
@@ -159,7 +159,9 @@ users in another way, and remove or fix the files in `apps/`, which people copy 
 
 The version must be in a published catalog, or be published by this one. For an app that is
 already retired, also give `code_hash`: take `codeHash` of that version from the `catalog.json` of an
-older release. The summary then says that no catalog confirmed the hash, so compare it yourself. Every block stays in
+older release. The summary then says that no catalog confirmed the hash. Compare it with the older
+release before you approve: a wrong hash is as permanent as the block, and the version could never be
+blocked again. Every block stays in
 `store.toml` for good; only its reason may change. To fix the app, publish a higher version, in the
 same pull request or later.
 
@@ -253,11 +255,14 @@ key is replaced.
 3. Commit the new `keys/catalog.pub` in a pull request and merge it. The run that the merge starts
    fails with `E_SIGNATURE`, because the last catalog has the old signature.
 4. Actions, Publish, Run workflow, without **first**, and with the old public key as
-   **previous_pubkey**. The summary says "**the signing key was replaced**". Approve it. Later runs need
-   nothing special.
+   **previous_pubkey**. Turn the workflow on again first if you disabled it.
+5. The summary says "**the signing key was replaced**" and gives the SHA-256 of the last
+   `catalog.json`. Compare it with the one in the summary of the last run that you approved. Approve only
+   if they are the same. Later runs need nothing special.
 
-If the key was stolen, first make sure that the newest release is one you approved: the run takes over
-its blocks and versions.
+The run takes over the versions of the newest release. If you did not approve that release, do not
+publish: the tool has to be changed first, so that it continues from the last good catalog with a higher
+number.
 
 Every reader of the catalog must pin the new public key before it accepts the new catalog. For a
 handheld that means a firmware update.

@@ -119,7 +119,7 @@ pub fn next(
         same.number = p.number;
         same.created.clone_from(&p.created);
         same.commit.clone_from(&p.commit);
-        next.changed = same != *p || last.new_key;
+        next.changed = same != *p || last.old_key.is_some();
     }
     let size = next.catalog.to_bytes().len();
     if size > CATALOG_NOTICE {
@@ -422,7 +422,7 @@ mod tests {
             catalog: previous.cloned(),
             pages: apps.map(|a| (a.id.clone(), past.clone())).collect(),
             maintainers: Some(vec!["boss".into()]),
-            new_key: false,
+            old_key: None,
         }
     }
 

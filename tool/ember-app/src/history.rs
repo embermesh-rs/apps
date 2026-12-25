@@ -22,6 +22,9 @@ pub struct Past {
     pub screenshots: Vec<String>,
 }
 
+/// The public key in the repository.
+pub const PUBLIC_KEY: &str = "keys/catalog.pub";
+
 /// The part of an older `store.toml` that no catalog holds.
 #[derive(Deserialize)]
 struct PastStore {
@@ -37,9 +40,10 @@ pub struct Last {
     pub pages: BTreeMap<String, Past>,
     /// The maintainers; `None` when `store.toml` could not be read.
     pub maintainers: Option<Vec<String>>,
-    /// Whether the signing key was replaced since. The next catalog is then worth publishing even when it
-    /// says nothing new, so that the newest one has a signature of the new key.
-    pub new_key: bool,
+    /// The public key of the last catalog, if the signing key was replaced since. The next catalog is then
+    /// worth publishing even when it says nothing new, so that the newest one has a signature of the new
+    /// key.
+    pub old_key: Option<String>,
 }
 
 impl Last {
@@ -72,6 +76,12 @@ impl Last {
             .filter(|id| listed(id) && !self.pages.contains_key(*id))
             .collect()
     }
+}
+
+/// The public key at the commit of the last catalog, as its file had it.
+pub fn past_key(root: &Path, commit: &str) -> Option<String> {
+    let text = past(root, commit, PUBLIC_KEY, 65)?;
+    text.strip_suffix('\n').map(str::to_owned)
 }
 
 /// The text of the file at `path` as it was at `commit`. `None` when Git, the commit or the file is

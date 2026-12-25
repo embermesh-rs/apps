@@ -60,11 +60,14 @@ jobs:
           "$RUNNER_TEMP/actionlint"
       - name: Tests of the scripts
         run: python3 -I .github/scripts/tests/test_scripts.py
-      # A pull request that replaces the key: the last catalog is still signed with the base's key.
-      - name: The key of the previous catalog, if this replaces it
+      # After a replaced key, the last catalog still has a signature of the key at its own commit.
+      - name: The key of the previous catalog, if it is another one
         id: key
+        env:
+          PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
         run: |
-          old="$(git show HEAD^1:keys/catalog.pub 2> /dev/null || true)"
+          [ -n "$PREVIOUS_COMMIT" ] || exit 0
+          old="$(git show "$PREVIOUS_COMMIT:keys/catalog.pub" 2> /dev/null || true)"
           if [[ "$old" =~ ^[0-9a-f]{64}$ ]] && [ "$old" != "$(cat keys/catalog.pub 2> /dev/null || true)" ]; then
             echo "previous=$old" >> "$GITHUB_OUTPUT"
           fi

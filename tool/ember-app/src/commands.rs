@@ -19,13 +19,10 @@ use ember_store::text::visible;
 use ember_store::{dist, key};
 
 use crate::args::{Command, USAGE};
-use crate::history::Last;
+use crate::history::{Last, PUBLIC_KEY, past_key};
 use crate::owners::{self, Owned, Sides, app_of};
 use crate::plan::{self, Repo, Shots};
 use crate::{player, repo, summary};
-
-/// The public key in the repository.
-const PUBLIC_KEY: &str = "keys/catalog.pub";
 
 fn failed(path: &Path) -> impl Fn(io::Error) -> Error {
     move |e| Error::Failed(format!("{}: {e}", path.display()))
@@ -132,11 +129,23 @@ fn repo_key(root: &Path) -> Result<VerifyingKey, Error> {
 fn last(root: &Path, previous: &Before) -> Result<Last, Error> {
     let catalog = dist::last(previous, || repo_key(root))?;
     let mut last = Last::read(root, catalog);
-    if let Before::In {
-        pubkey: Some(old), ..
-    } = previous
+    if let (
+        Before::In {
+            pubkey: Some(old), ..
+        },
+        Some(catalog),
+    ) = (previous, &last.catalog)
     {
-        last.new_key = key::public(old).ok() != Some(repo_key(root)?);
+        // Otherwise a catalog that somebody signed with a key of their own could be the last one.
+        if past_key(root, &catalog.commit).as_ref() != Some(old) {
+            return Err(Error::Failed(format!(
+                "--previous-pubkey: is not the key in {PUBLIC_KEY} at the commit of the last catalog, {}, \
+                 or the Git history here does not have that commit",
+                catalog.commit
+            )));
+        }
+        let same = key::public(old).ok() == Some(repo_key(root)?);
+        last.old_key = (!same).then(|| old.clone());
     }
     Ok(last)
 }

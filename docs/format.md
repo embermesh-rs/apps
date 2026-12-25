@@ -189,7 +189,8 @@ Run from the root of the repository. Exit 0: fine, warnings included. 1: a rule 
 all findings are on standard error as `error[E_...] path: text`. 2: usage, I/O or an internal error.
 `--previous` takes a directory with a catalog and its signature, checked against `keys/catalog.pub`
 (`ember-sign` and `verify`: against `--pubkey`), or the word `none`. When the signing key was replaced,
-`--previous-pubkey HEX` names the key of the previous catalog, for every command that takes `--previous`.
+`--previous-pubkey HEX` names the key of the previous catalog, for every command that takes `--previous`. `ember-app`
+also checks that it is the key in `keys/catalog.pub` at the commit of that catalog.
 
 | `ember-app` | What it does |
 |---|---|

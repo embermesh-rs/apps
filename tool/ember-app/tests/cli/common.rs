@@ -226,7 +226,7 @@ impl Repo {
             String::from_utf8(done.stdout).unwrap().trim().to_owned()
         };
         git(&["init", "-q"]);
-        git(&["add", "apps", "store.toml"]);
+        git(&["add", "apps", "keys", "store.toml"]);
         git(&["commit", "-q", "-m", "x"]);
         *self.commit.borrow_mut() = git(&["rev-parse", "HEAD"]);
     }

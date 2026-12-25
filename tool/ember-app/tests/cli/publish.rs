@@ -6,6 +6,7 @@ use std::path::Path;
 
 use crate::common::{COMMIT, Repo, ember, ember_sign, hex, png};
 use ed25519_dalek::SigningKey;
+use ember_store::catalog::FileFacts;
 
 #[test]
 fn from_the_first_catalog_to_a_retirement() {
@@ -868,6 +869,7 @@ fn a_block_after_the_retirement() {
 fn the_signing_key_is_replaced() {
     let mut r = Repo::new();
     r.app("ONE", "1.0");
+    r.commit();
     r.publish("d1", "none");
     let old = r.replace_key();
     r.app("ONE", "1.1");
@@ -901,6 +903,9 @@ fn the_signing_key_is_replaced() {
     with(&commands[0], &[&more[..], &["--summary", "s.md"]].concat()).good();
     let text = summary(&r);
     assert!(text.contains("**the signing key was replaced**"), "{text}");
+    assert!(text.contains(&format!("old key `{old}`")), "{text}");
+    let hash = FileFacts::of(&fs::read(r.at("d1/catalog.json")).unwrap()).sha256;
+    assert!(text.contains(&hash), "{text}");
     // The new catalog is signed with the new key only, and the next one needs nothing special.
     r.run(&["verify", "d2", "--pubkey", &old])
         .bad(1, "error[E_SIGNATURE]");
@@ -909,9 +914,25 @@ fn the_signing_key_is_replaced() {
 }
 
 #[test]
+fn the_old_key_is_the_one_of_the_last_catalogs_commit() {
+    let mut r = Repo::new();
+    r.app("ONE", "1.0");
+    r.commit();
+    // Somebody signs a last catalog with a key of their own, and names a real commit.
+    let owners = r.replace_key();
+    let theirs = r.public.clone();
+    r.publish("d1", "none");
+    r.write("keys/catalog.pub", format!("{owners}\n"));
+    let args = ["check", "--previous", "d1", "--previous-pubkey", &theirs];
+    r.run(&args)
+        .bad(2, "is not the key in keys/catalog.pub at the commit");
+}
+
+#[test]
 fn a_new_key_alone_makes_a_catalog() {
     let mut r = Repo::new();
     r.app("ONE", "1.0");
+    r.commit();
     r.publish("d1", "none");
     let same = r.public.clone();
     let created = "2026-01-02T03:04:06Z";

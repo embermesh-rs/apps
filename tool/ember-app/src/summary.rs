@@ -6,7 +6,9 @@
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
-use ember_store::catalog::{Catalog, FileFacts, Listed, Release, Wanted};
+use ember_store::catalog::{
+    CATALOG_MAX, CATALOG_NOTICE, Catalog, FileFacts, Listed, Release, Wanted,
+};
 use ember_store::report::{Error, Finding};
 use ember_store::succession;
 use ember_store::text::{code_span, html};
@@ -286,10 +288,13 @@ pub fn changes(repo: &Repo, last: &Last, next: &Next, packed: bool) -> Result<St
     let old = last.catalog.as_ref();
     let new = &next.catalog;
     let mut out = Out::default();
-    if last.new_key {
+    if let (Some(key), Some(old)) = (&last.old_key, old) {
         line!(
             out.facts,
-            "- `keys/catalog.pub`: **the signing key was replaced**"
+            "- `keys/catalog.pub`: **the signing key was replaced**; the last catalog is signed with the \
+             old key `{key}`, and its `catalog.json` has the SHA-256 `{}`: **compare it with the last \
+             run that you approved**",
+            FileFacts::of(&old.to_bytes()).sha256
         );
     }
     maintainers(&mut out, repo, last);
@@ -337,6 +342,13 @@ pub fn changes(repo: &Repo, last: &Last, next: &Next, packed: bool) -> Result<St
         line!(
             all,
             "- the catalog would say nothing new, so nothing is published"
+        );
+    }
+    let size = new.to_bytes().len();
+    if size > CATALOG_NOTICE {
+        line!(
+            all,
+            "- **`catalog.json` has {size} bytes**; more than {CATALOG_MAX} cannot be published"
         );
     }
     all += &out.facts;
