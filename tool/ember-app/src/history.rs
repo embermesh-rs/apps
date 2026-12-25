@@ -88,7 +88,20 @@ pub fn past_key(root: &Path, commit: &str) -> Option<String> {
 /// missing, or it has more than `max` bytes. Both names have a fixed form, so neither can be an option.
 /// Nothing is fetched or written.
 fn past(root: &Path, commit: &str, path: &str, max: usize) -> Option<String> {
-    let mut git = Command::new("git")
+    let mut git = Command::new("git");
+    // A Git hook sets some of these, and then Git would look into that repository, not at `root`.
+    for name in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_NAMESPACE",
+        "GIT_PREFIX",
+    ] {
+        git.env_remove(name);
+    }
+    let mut git = git
         .args(["cat-file", "blob", &format!("{commit}:./{path}")])
         .current_dir(root)
         .env("GIT_NO_LAZY_FETCH", "1")

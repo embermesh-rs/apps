@@ -204,6 +204,8 @@ everything again.
 | "the secret EM_APPS_SIGNING_KEY is missing" | Add it to the environment, then re-run the failed jobs |
 | "GitHub did not list ..." or "did not compare ..." | Run it again |
 | "a release of catalog-n exists already" and it is a draft | Delete the draft by hand, then re-run the failed jobs |
+| "the newest published catalog is n, so n is not the next one" when you run a job again | GitHub published it, but the answer was lost. Compare the SHA-256 of its `catalog.json` with the summary, and see that it is immutable and that its tag is at the run's commit. Then nothing is left to do. If something differs, approve nothing until you know who published it |
+| `N_SIZE`, "**`catalog.json` has ... bytes**" | Above 1 MiB nothing can be published, blocks included. Raise the limit in the tool (readers have it too), or retire old apps, long before that |
 | "the draft ... does not hold exactly the files" | Delete the draft, then re-run the failed jobs |
 | "a catalog release, draft or tag exists" on the first run | Delete a draft that a failed first run left. If a release is **published**, run without **first** |
 | "catalog-n is not immutable" (warning) | Turn on immutable releases. The catalog is published |

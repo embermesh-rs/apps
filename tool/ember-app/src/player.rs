@@ -41,7 +41,8 @@ pub fn run(app: &App, mut steps: Vec<Step>) -> Result<Run, String> {
     let io = |e: std::io::Error| format!("a temporary folder: {e}");
     let temp = tempfile::tempdir().map_err(io)?;
     let folder = temp.path().join(&app.id);
-    let data = temp.path().join("data");
+    // No app can have this id, also where upper and lower case are the same.
+    let data = temp.path().join(".data");
     std::fs::create_dir(&folder).map_err(io)?;
     std::fs::create_dir(&data).map_err(io)?;
     for (name, bytes) in app.files() {

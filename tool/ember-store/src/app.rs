@@ -1,6 +1,8 @@
 //! An app's folder. The handheld's own code decides whether it is an app; the rules of the store
 //! come on top.
 
+use std::collections::BTreeSet;
+
 use em_appkit::cfg::{AppId, Broken, Perms};
 use em_appkit::package::{CODE_MAX, FileBuf, Package};
 
@@ -136,6 +138,11 @@ impl App {
             let text = "a name is 1 to 8 of A-Z, 0-9, _ and -, the first a letter or a digit, and \
                         perhaps a dot and 1 to 3 of them";
             bad("E_NAME", name, text.into());
+        }
+        // A folder cannot have two, but a package can.
+        let mut seen = BTreeSet::new();
+        for (name, _) in files.iter().filter(|f| !seen.insert(&f.0)) {
+            bad("E_NAME", name, "two files have this name".into());
         }
         let reserved = "Windows reserves this name, so the app could not be copied there";
         if is_reserved(id.as_str()) {
@@ -292,6 +299,15 @@ pub(crate) mod tests {
                 .windows(2)
                 .all(|w| w[0].0.bits() < w[1].0.bits())
         );
+    }
+
+    #[test]
+    fn two_files_with_one_name() {
+        for (name, data) in [("LICENSE", &b"\xff"[..]), ("A.BIN", b"1")] {
+            let mut files = with(name, b"MIT");
+            files.push((name.into(), data.into()));
+            assert_eq!(codes(files), ["E_NAME"], "{name}");
+        }
     }
 
     #[test]

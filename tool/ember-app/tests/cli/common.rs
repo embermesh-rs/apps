@@ -59,6 +59,8 @@ fn start(program: &Path, root: &Path, args: &[&str], stdin: &str) -> Ran {
     let mut child = Command::new(program)
         .args(args)
         .current_dir(root)
+        // As in a Git hook of another repository: it must not matter.
+        .env("GIT_DIR", "/nowhere")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
