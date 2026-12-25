@@ -115,19 +115,28 @@ tool/target/release/ember-app run HELLO out/HELLO click click click "shot three"
 
 ### 5. Render the store pictures
 
-First get the newest catalog, which this step and the next compare with:
+First get the newest catalog and the commit it was made from. This step and the next compare with them:
 
 ```sh
-mkdir -p out/previous
+git fetch https://github.com/embermesh-rs/apps main
+rm -rf out/previous && mkdir -p out/previous
+latest=$(curl -fsSL -o /dev/null -w '%{url_effective}' \
+  https://github.com/embermesh-rs/apps/releases/latest)
 for file in catalog.json catalog.json.sig; do
   curl -fsSL -o "out/previous/$file" \
-    "https://github.com/embermesh-rs/apps/releases/latest/download/$file"
+    "https://github.com/embermesh-rs/apps/releases/download/${latest##*/}/$file"
 done
+```
+
+If a download fails, run all of it again. Then render:
+
+```sh
 tool/target/release/ember-app shots shots --previous out/previous
 ```
 
-This writes the pictures of all new and changed apps to `shots/`, yours as `HELLO-1.png` and
-`HELLO-2.png`. Look at them. Do not commit them.
+This writes pictures to `shots/`, yours as `HELLO-1.png` and `HELLO-2.png`. Look at them. Do not commit
+them. An app gets new pictures if it is new or if its files, `handhelds` or `screenshots` changed. A
+change to its texts alone gives none.
 
 ### 6. Check
 
@@ -136,6 +145,10 @@ tool/target/release/ember-app check --previous out/previous
 ```
 
 Exit code 0 means that all rules pass. Each error is one line that starts with `error[E_...]`.
+
+`E_SIGNATURE` can mean that the catalog's key was just replaced and no catalog is signed with the new key
+yet. Until there is one, give the old key to `shots` and `check` with `--previous-pubkey`. It is in the
+history of `keys/catalog.pub`.
 
 ### 7. Open a pull request
 
